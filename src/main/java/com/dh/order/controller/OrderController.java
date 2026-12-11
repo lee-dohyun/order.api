@@ -20,6 +20,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
+import com.dh.order.audit.AdminAuditLogger;
 import com.dh.order.config.AdminJwtVerifier;
 import com.dh.order.config.AdminPrincipal;
 import com.dh.order.config.CustomerJwtVerifier;
@@ -61,12 +62,15 @@ public class OrderController {
     private final CustomerJwtVerifier customerJwtVerifier;
     private final InventoryCompensator inventoryCompensator;
     private final com.dh.order.service.OrderNotificationService notificationService;
+    private final AdminAuditLogger adminAuditLogger;
 
     public OrderController(OrderService orderService, AdminJwtVerifier adminJwtVerifier,
                            CustomerJwtVerifier customerJwtVerifier, InventoryCompensator inventoryCompensator,
             com.dh.order.claim.ClaimService claimService,
-            com.dh.order.service.OrderNotificationService notificationService) {
+            com.dh.order.service.OrderNotificationService notificationService,
+            AdminAuditLogger adminAuditLogger) {
         this.notificationService = notificationService;
+        this.adminAuditLogger = adminAuditLogger;
         this.claimService = claimService;
         this.orderService = orderService;
         this.adminJwtVerifier = adminJwtVerifier;
@@ -138,10 +142,15 @@ public class OrderController {
             @PathVariable Long claimId,
             @jakarta.validation.Valid @RequestBody com.dh.order.claim.ClaimDtos.ExchangeShipmentRequest request,
             @RequestHeader(value = "Authorization", required = false) String authHeader) {
-        if (verifyAdmin(authHeader) == null) {
+        AdminPrincipal admin = verifyAdmin(authHeader);
+        if (admin == null) {
             return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
         }
-        return ResponseEntity.ok(claimService.shipExchange(claimId, request.carrier(), request.trackingNumber()));
+        com.dh.order.claim.ClaimDtos.ClaimResponse response =
+                claimService.shipExchange(claimId, request.carrier(), request.trackingNumber());
+        adminAuditLogger.record(admin, "CLAIM_EXCHANGE_SHIP", "CLAIM", String.valueOf(claimId),
+                "orderId=" + response.orderId() + ", status=" + response.status() + ", carrier=" + request.carrier());
+        return ResponseEntity.ok(response);
     }
 
     /** 관리자: 상태별 신청 목록(기본은 처리 대기). */
@@ -149,10 +158,14 @@ public class OrderController {
     public ResponseEntity<List<com.dh.order.claim.ClaimDtos.ClaimResponse>> listClaims(
             @RequestParam(value = "status", defaultValue = "REQUESTED") com.dh.order.claim.ClaimStatus status,
             @RequestHeader(value = "Authorization", required = false) String authHeader) {
-        if (verifyAdmin(authHeader) == null) {
+        AdminPrincipal admin = verifyAdmin(authHeader);
+        if (admin == null) {
             return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
         }
-        return ResponseEntity.ok(claimService.listByStatus(status));
+        List<com.dh.order.claim.ClaimDtos.ClaimResponse> claims = claimService.listByStatus(status);
+        adminAuditLogger.record(admin, "CLAIM_LIST_VIEW", "CLAIM", null,
+                "status=" + status + ", resultCount=" + claims.size());
+        return ResponseEntity.ok(claims);
     }
 
     /** 관리자: 승인 — 환불과 재고 복원까지. 사유를 바꿀 수 있다(단순 변심 ↔ 하자·오배송). */
@@ -161,10 +174,16 @@ public class OrderController {
             @PathVariable Long claimId,
             @RequestBody(required = false) com.dh.order.claim.ClaimDtos.ClaimApproveRequest request,
             @RequestHeader(value = "Authorization", required = false) String authHeader) {
-        if (verifyAdmin(authHeader) == null) {
+        AdminPrincipal admin = verifyAdmin(authHeader);
+        if (admin == null) {
             return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
         }
-        return ResponseEntity.ok(claimService.approve(claimId, request == null ? null : request.reasonType()));
+        com.dh.order.claim.ClaimDtos.ClaimResponse response =
+                claimService.approve(claimId, request == null ? null : request.reasonType());
+        adminAuditLogger.record(admin, "CLAIM_APPROVE", "CLAIM", String.valueOf(claimId),
+                "orderId=" + response.orderId() + ", type=" + response.type()
+                        + ", status=" + response.status() + ", refundAmount=" + response.refundAmount());
+        return ResponseEntity.ok(response);
     }
 
     /** 관리자: 반려 — 잡아 둔 수량을 돌려놓는다. */
@@ -173,10 +192,14 @@ public class OrderController {
             @PathVariable Long claimId,
             @jakarta.validation.Valid @RequestBody com.dh.order.claim.ClaimDtos.ClaimRejectRequest request,
             @RequestHeader(value = "Authorization", required = false) String authHeader) {
-        if (verifyAdmin(authHeader) == null) {
+        AdminPrincipal admin = verifyAdmin(authHeader);
+        if (admin == null) {
             return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
         }
-        return ResponseEntity.ok(claimService.reject(claimId, request.reason()));
+        com.dh.order.claim.ClaimDtos.ClaimResponse response = claimService.reject(claimId, request.reason());
+        adminAuditLogger.record(admin, "CLAIM_REJECT", "CLAIM", String.valueOf(claimId),
+                "orderId=" + response.orderId() + ", type=" + response.type() + ", status=" + response.status());
+        return ResponseEntity.ok(response);
     }
 
     private static String blankToNull(String value) {
@@ -212,14 +235,21 @@ public class OrderController {
             @RequestParam(value = "q", required = false) String keyword,
             @RequestParam(value = "page", defaultValue = "0") int page,
             @RequestParam(value = "size", defaultValue = "20") int size) {
-        String adminEmail = verifyAdmin(authHeader);
-        if (adminEmail == null) {
+        AdminPrincipal admin = verifyAdmin(authHeader);
+        if (admin == null) {
             return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
         }
-        // 검색어는 이름·연락처일 수 있어 로그에 남기지 않는다.
+        boolean hasKeyword = keyword != null && !keyword.isBlank();
+        // 검색어는 이름·연락처일 수 있어 로그·감사 요약 모두에 남기지 않는다.
         logger.info("admin order list viewed by {} (status={}, from={}, to={}, keyword={}, page={})",
-                adminEmail, status, from, to, keyword == null || keyword.isBlank() ? "없음" : "있음", page);
-        return ResponseEntity.ok(orderService.searchAdminOrders(status, from, to, keyword, page, size));
+                admin.actorId(), status, from, to, hasKeyword ? "있음" : "없음", page);
+        com.dh.order.dto.OrderDtos.AdminOrderPage result =
+                orderService.searchAdminOrders(status, from, to, keyword, page, size);
+        adminAuditLogger.record(admin, "ORDER_LIST_VIEW", "ORDER", null,
+                "status=" + status + ", from=" + from + ", to=" + to
+                        + ", hasKeyword=" + hasKeyword + ", page=" + page + ", size=" + size
+                        + ", resultCount=" + (result.content() != null ? result.content().size() : 0));
+        return ResponseEntity.ok(result);
     }
 
     // 소유자(또는 게스트 토큰 보유자, 또는 admin)만 조회할 수 있다. 접근 불가면 404다 - 주문 ID가
@@ -229,7 +259,13 @@ public class OrderController {
             @PathVariable Long id,
             @RequestHeader(value = GUEST_TOKEN_HEADER, required = false) String guestToken,
             @RequestHeader(value = "Authorization", required = false) String authHeader) {
-        return orderService.getOrder(id, extractRequester(authHeader, guestToken));
+        AdminPrincipal admin = verifyAdmin(authHeader);
+        OrderResponse response = orderService.getOrder(id, extractRequester(authHeader, guestToken, admin));
+        if (admin != null) {
+            adminAuditLogger.record(admin, "ORDER_DETAIL_VIEW", "ORDER", String.valueOf(id),
+                    "status=" + response.status());
+        }
+        return response;
     }
 
     @PostMapping("/{id}/pay")
@@ -246,10 +282,13 @@ public class OrderController {
             @PathVariable Long id,
             @Valid @RequestBody CreateShipmentRequest request,
             @RequestHeader(value = "Authorization", required = false) String authHeader) {
-        if (verifyAdmin(authHeader) == null) {
+        AdminPrincipal admin = verifyAdmin(authHeader);
+        if (admin == null) {
             return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
         }
         ShipmentResponse response = orderService.createShipment(id, request);
+        adminAuditLogger.record(admin, "SHIPMENT_CREATE", "ORDER", String.valueOf(id),
+                "status=PAID->SHIPPED, carrier=" + response.carrier());
         // 운송장 등록이 커밋된 뒤에 보낸다. 메일 실패는 서비스가 흡수하고 notification_failures 에 남긴다(#44).
         notificationService.notifyShipped(id, response.carrier(), response.trackingNumber());
         return ResponseEntity.status(HttpStatus.CREATED).body(response);
@@ -260,10 +299,14 @@ public class OrderController {
     public ResponseEntity<ShipmentResponse> deliverShipment(
             @PathVariable Long id,
             @RequestHeader(value = "Authorization", required = false) String authHeader) {
-        if (verifyAdmin(authHeader) == null) {
+        AdminPrincipal admin = verifyAdmin(authHeader);
+        if (admin == null) {
             return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
         }
-        return ResponseEntity.ok(orderService.markDelivered(id));
+        ShipmentResponse response = orderService.markDelivered(id);
+        adminAuditLogger.record(admin, "SHIPMENT_DELIVER", "ORDER", String.valueOf(id),
+                "status=SHIPPED->DELIVERED");
+        return ResponseEntity.ok(response);
     }
 
     @GetMapping("/{id}/shipment")
@@ -282,25 +325,33 @@ public class OrderController {
             @PathVariable Long id,
             @RequestBody RefundRequest request,
             @RequestHeader(value = "Authorization", required = false) String authHeader) {
-        if (verifyAdmin(authHeader) == null) {
+        AdminPrincipal admin = verifyAdmin(authHeader);
+        if (admin == null) {
             return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
         }
 
         // 1. 환불 상태 변경 + 재고 복원 예약(같은 트랜잭션)
         RefundResponse response = orderService.refundOrder(id, request);
 
-        // 2. 재고 복원 원격 호출 (트랜잭션 밖). 실패해도 예약 행이 남아 스케줄러가 재시도한다(#34).
+        // 2. 관리자 환불 감사 기록(독립 쓰기 트랜잭션, 개인정보 원문 미포함)
+        adminAuditLogger.record(admin, "ORDER_REFUND", "ORDER", String.valueOf(id),
+                "amount=" + response.amount() + ", refundStatus=" + response.status() + ", status=REFUNDED");
+
+        // 3. 재고 복원 원격 호출 (트랜잭션 밖). 실패해도 예약 행이 남아 스케줄러가 재시도한다(#34).
         inventoryCompensator.restoreRefundNow(id);
 
-        // 3. 환불 안내 메일 (트랜잭션 밖, 실패해도 환불은 그대로)
+        // 4. 환불 안내 메일 (트랜잭션 밖, 실패해도 환불은 그대로)
         notificationService.notifyRefunded(id, response.amount(), response.reason());
 
         return ResponseEntity.ok(response);
     }
 
     private Requester extractRequester(String authHeader, String guestToken) {
-        String adminEmail = verifyAdmin(authHeader);
-        if (adminEmail != null) {
+        return extractRequester(authHeader, guestToken, verifyAdmin(authHeader));
+    }
+
+    private Requester extractRequester(String authHeader, String guestToken, AdminPrincipal admin) {
+        if (admin != null) {
             return Requester.of(null, null, guestToken, true);
         }
         
@@ -332,7 +383,7 @@ public class OrderController {
      * <p>역할이 부족한 staff 토큰은 "관리자가 아님"으로 취급된다 — {@link #extractRequester}
      * 에서 관리자 권한을 얻지 못하고 일반 고객 토큰 검증으로 흘러간다.
      */
-    private String verifyAdmin(String authHeader) {
+    private AdminPrincipal verifyAdmin(String authHeader) {
         String token = authHeader != null && authHeader.startsWith("Bearer ")
                 ? authHeader.substring("Bearer ".length())
                 : null;
@@ -341,9 +392,9 @@ public class OrderController {
             return null;
         }
         if (!admin.hasAnyRole(ORDER_MANAGER)) {
-            logger.warn("관리자 주문 API 거부(역할 부족): {} roles={}", admin.email(), admin.roles());
+            logger.warn("관리자 주문 API 거부(역할 부족): {} roles={}", admin.actorId(), admin.roles());
             return null;
         }
-        return admin.email();
+        return admin;
     }
 }

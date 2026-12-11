@@ -48,6 +48,8 @@ class OrderControllerAdminRoleTest {
     private com.dh.order.claim.ClaimService claimService;
     @MockitoBean
     private com.dh.order.service.OrderNotificationService notificationService;
+    @MockitoBean
+    private com.dh.order.audit.AdminAuditLogger adminAuditLogger;
     // @RestControllerAdvice(ApiExceptionHandler)가 @WebMvcTest 슬라이스에 함께 올라오므로 필요하다
     @MockitoBean
     private Messages messages;
