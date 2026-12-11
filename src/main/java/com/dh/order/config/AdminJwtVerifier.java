@@ -66,7 +66,12 @@ public class AdminJwtVerifier {
             if (!expectedIssuer.equals(claims.getIssuer())) {
                 return null;
             }
-            return new AdminPrincipal(claims.getStringClaim("email"), extractRealmRoles(claims));
+            String sub = claims.getSubject();
+            String email = claims.getStringClaim("email");
+            return new AdminPrincipal(
+                    sub != null && !sub.isBlank() ? sub : email,
+                    email,
+                    extractRealmRoles(claims));
         } catch (Exception e) {
             return null;
         }
