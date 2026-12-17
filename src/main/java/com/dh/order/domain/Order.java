@@ -124,6 +124,13 @@ public class Order {
     @Column(name = "guest_email", length = 200)
     private String guestEmail;
 
+    /**
+     * 주문 생성 시점의 고객 요청 로케일(ko/en/zh/ja, order.api#44, V18).
+     * 관리자·비동기 트리거 메일(출고·배송완료·환불)도 고객 언어로 발송하기 위해 스냅샷으로 저장한다.
+     */
+    @Column(name = "customer_locale", nullable = false, length = 10)
+    private String customerLocale = "ko";
+
     @Column(name = "returned_item_amount", nullable = false, precision = 12, scale = 2)
     private BigDecimal returnedItemAmount = BigDecimal.ZERO;
 

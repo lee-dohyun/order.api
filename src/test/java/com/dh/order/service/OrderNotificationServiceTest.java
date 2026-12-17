@@ -24,6 +24,7 @@ import org.springframework.mail.MailSendException;
 import org.springframework.mail.SimpleMailMessage;
 import org.springframework.mail.javamail.JavaMailSender;
 
+import com.dh.order.claim.ClaimReason;
 import com.dh.order.config.AuthApiClient;
 import com.dh.order.config.AuthApiClient.MemberNotification;
 import com.dh.order.config.Messages;
@@ -49,7 +50,7 @@ class OrderNotificationServiceTest {
         orderRepository = mock(OrderRepository.class);
         failureRepository = mock(NotificationFailureRepository.class);
         ResourceBundleMessageSource source = new ResourceBundleMessageSource();
-        source.setBasenames("messages", "mail_messages");
+        source.setBasenames("messages");
         source.setDefaultEncoding("UTF-8");
         source.setFallbackToSystemLocale(false);
         service = new OrderNotificationService(mailSender, authApiClient, orderRepository, failureRepository,
@@ -70,6 +71,7 @@ class OrderNotificationServiceTest {
         when(order.getTotalPrice()).thenReturn(new BigDecimal("12000"));
         when(order.getOrdererName()).thenReturn("홍길동");
         when(order.getShippingAddress()).thenReturn("서울");
+        when(order.getCustomerLocale()).thenReturn("ko");
         return order;
     }
 
@@ -193,6 +195,40 @@ class OrderNotificationServiceTest {
         verify(mailSender).send(mail.capture());
         assertThat(mail.getValue().getSubject()).isEqualTo("[환불 처리] 주문 #9");
         assertThat(mail.getValue().getText()).contains("12,000", "단순 변심", "- 무선 이어폰 × 2");
+    }
+
+    @Test
+    @DisplayName("배송 완료 메일에는 택배사·운송장·주문 상품 목록·배송지가 들어간다")
+    void 배송완료_메일() {
+        orderWithItems(9L, "a@test");
+
+        service.notifyDelivered(9L, "CJ대한통운", "123456789");
+
+        ArgumentCaptor<SimpleMailMessage> mail = ArgumentCaptor.forClass(SimpleMailMessage.class);
+        verify(mailSender).send(mail.capture());
+        assertThat(mail.getValue().getTo()).containsExactly("a@test");
+        assertThat(mail.getValue().getSubject()).isEqualTo("[배송 완료] 주문 #9");
+        assertThat(mail.getValue().getText())
+                .contains("CJ대한통운", "123456789", "- 무선 이어폰 × 2", "서울");
+    }
+
+    @Test
+    @DisplayName("주문 시 저장된 고객 로케일(en)로 출고·배송완료·클레임 환불 메일을 보낸다")
+    void 저장된_고객_로케일로_메일_발송() {
+        Order order = orderWithItems(9L, "a@test");
+        when(order.getCustomerLocale()).thenReturn("en");
+        LocaleContextHolder.setLocale(Locale.KOREAN);
+
+        service.notifyDelivered(9L, "CJ", "999");
+        service.notifyClaimRefunded(9L, new BigDecimal("12000"), ClaimReason.DEFECTIVE);
+
+        ArgumentCaptor<SimpleMailMessage> mails = ArgumentCaptor.forClass(SimpleMailMessage.class);
+        verify(mailSender, org.mockito.Mockito.times(2)).send(mails.capture());
+        List<SimpleMailMessage> sent = mails.getAllValues();
+        assertThat(sent.get(0).getSubject()).isEqualTo("[Delivered] Order #9");
+        assertThat(sent.get(0).getText()).contains("your order has been delivered");
+        assertThat(sent.get(1).getSubject()).isEqualTo("[Refund processed] Order #9");
+        assertThat(sent.get(1).getText()).contains("Defective or damaged item");
     }
 
     @Test
