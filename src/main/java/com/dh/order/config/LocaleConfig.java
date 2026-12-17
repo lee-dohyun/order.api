@@ -35,6 +35,30 @@ public class LocaleConfig {
     /** 게이트웨이가 경로 프리픽스(/ko, /en ...)에서 뽑아 전파해주는 헤더. */
     static final String LOCALE_HEADER = "X-Locale";
 
+    /** 지원 로케일에서 언어 코드(ko/en/zh/ja)만 정규화해 꺼낸다. 미지원·null 은 기본 한국어. */
+    public static String normalizeLanguage(Locale locale) {
+        if (locale == null) {
+            return DEFAULT_LOCALE.getLanguage();
+        }
+        String lang = locale.getLanguage();
+        return SUPPORTED_LOCALES.stream()
+                .map(Locale::getLanguage)
+                .filter(supported -> supported.equalsIgnoreCase(lang))
+                .findFirst()
+                .orElse(DEFAULT_LOCALE.getLanguage());
+    }
+
+    /** 저장된 언어 코드(ko/en/zh/ja)를 Locale 로 복원한다. 미지원·null 은 기본 한국어. */
+    public static Locale toSupportedLocale(String language) {
+        if (language == null || language.isBlank()) {
+            return DEFAULT_LOCALE;
+        }
+        return SUPPORTED_LOCALES.stream()
+                .filter(supported -> supported.getLanguage().equalsIgnoreCase(language.trim()))
+                .findFirst()
+                .orElse(DEFAULT_LOCALE);
+    }
+
     @Bean
     public LocaleResolver localeResolver() {
         return new HeaderLocaleResolver();

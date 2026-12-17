@@ -18,8 +18,10 @@ import org.springframework.mail.SimpleMailMessage;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.stereotype.Service;
 
+import com.dh.order.claim.ClaimReason;
 import com.dh.order.config.AuthApiClient;
 import com.dh.order.config.AuthApiClient.MemberNotification;
+import com.dh.order.config.LocaleConfig;
 import com.dh.order.config.Messages;
 import com.dh.order.config.MoneyFormatter;
 import com.dh.order.domain.NotificationFailure;
@@ -48,9 +50,6 @@ public class OrderNotificationService {
             "한진", "https://www.hanjin.com/kor/CMS/DeliveryMgr/WaybillResult.do?mCode=MN038&schLang=KR&wblnumText2=%s",
             "롯데", "https://www.lotteglogis.com/home/reservation/tracking/linkView?InvNo=%s",
             "우체국", "https://service.epost.go.kr/trace.RetrieveDomRigiTraceList.comm?sid1=%s");
-
-    // 관리자가 트리거하는 메일이라 요청 로케일은 관리자의 것이다. 회원 언어를 저장하기 전까지는 한국어로 고정한다.
-    private static final Locale ADMIN_TRIGGERED_LOCALE = Locale.KOREAN;
 
     private final JavaMailSender mailSender;
     private final AuthApiClient authApiClient;
@@ -83,29 +82,63 @@ public class OrderNotificationService {
      */
     public void notifyShipped(Long orderId, String carrier, String trackingNumber) {
         sendOrderMail(orderId, "SHIPPED", order -> {
+            Locale locale = orderLocale(order);
             String trackLink = trackingUrl(carrier, trackingNumber);
-            String body = messages.get(ADMIN_TRIGGERED_LOCALE, "email.orderShipped.body",
+            String body = messages.get(locale, "email.orderShipped.body",
                     order.getOrdererName(), String.valueOf(order.getId()), carrier, trackingNumber,
-                    itemLines(order), order.getShippingAddress());
+                    itemLines(order, locale), order.getShippingAddress());
             if (trackLink != null) {
-                body += messages.get(ADMIN_TRIGGERED_LOCALE, "email.orderShipped.trackLink", trackLink);
+                body += messages.get(locale, "email.orderShipped.trackLink", trackLink);
             }
             return new String[] {
-                    messages.get(ADMIN_TRIGGERED_LOCALE, "email.orderShipped.subject", String.valueOf(order.getId())),
+                    messages.get(locale, "email.orderShipped.subject", String.valueOf(order.getId())),
                     body };
         });
     }
 
-    /** 환불 안내 메일. 환불이 커밋된 뒤에 부른다 — 이유는 {@link #notifyShipped} 와 같다. */
+    /** 배송 완료 안내 메일. 배송완료 처리가 커밋된 뒤에 부른다 — 이유는 {@link #notifyShipped} 와 같다. */
+    public void notifyDelivered(Long orderId, String carrier, String trackingNumber) {
+        sendOrderMail(orderId, "DELIVERED", order -> {
+            Locale locale = orderLocale(order);
+            String safeCarrier = carrier == null || carrier.isBlank() ? "-" : carrier;
+            String safeTracking = trackingNumber == null || trackingNumber.isBlank() ? "-" : trackingNumber;
+            return new String[] {
+                    messages.get(locale, "email.orderDelivered.subject", String.valueOf(order.getId())),
+                    messages.get(locale, "email.orderDelivered.body",
+                            order.getOrdererName(), String.valueOf(order.getId()), safeCarrier, safeTracking,
+                            itemLines(order, locale), order.getShippingAddress()) };
+        });
+    }
+
+    /** 환불 안내 메일(관리자 전액 환불). 환불이 커밋된 뒤에 부른다 — 이유는 {@link #notifyShipped} 와 같다. */
     public void notifyRefunded(Long orderId, BigDecimal amount, String reason) {
         sendOrderMail(orderId, "REFUNDED", order -> {
-            String formatted = MoneyFormatter.format(amount, baseCurrency, ADMIN_TRIGGERED_LOCALE);
-            return new String[] {
-                    messages.get(ADMIN_TRIGGERED_LOCALE, "email.orderRefunded.subject", String.valueOf(order.getId())),
-                    messages.get(ADMIN_TRIGGERED_LOCALE, "email.orderRefunded.body",
-                            order.getOrdererName(), String.valueOf(order.getId()), formatted,
-                            reason == null || reason.isBlank() ? "-" : reason, itemLines(order)) };
+            Locale locale = orderLocale(order);
+            String reasonText = reason == null || reason.isBlank() ? "-" : reason;
+            return buildRefundMail(order, locale, amount, reasonText);
         });
+    }
+
+    /** 환불 안내 메일(고객 클레임 취소·반품 완료). 사유를 주문 시점 고객 로케일로 번역해 넣는다. */
+    public void notifyClaimRefunded(Long orderId, BigDecimal amount, ClaimReason reason) {
+        sendOrderMail(orderId, "REFUNDED", order -> {
+            Locale locale = orderLocale(order);
+            String reasonText = reason == null ? "-" : messages.get(locale, "claim.reason." + reason.name());
+            return buildRefundMail(order, locale, amount, reasonText);
+        });
+    }
+
+    private String[] buildRefundMail(Order order, Locale locale, BigDecimal amount, String reasonText) {
+        String formatted = MoneyFormatter.format(amount, baseCurrency, locale);
+        return new String[] {
+                messages.get(locale, "email.orderRefunded.subject", String.valueOf(order.getId())),
+                messages.get(locale, "email.orderRefunded.body",
+                        order.getOrdererName(), String.valueOf(order.getId()), formatted,
+                        reasonText, itemLines(order, locale)) };
+    }
+
+    private static Locale orderLocale(Order order) {
+        return LocaleConfig.toSupportedLocale(order.getCustomerLocale());
     }
 
     // 제목·본문을 만드는 일까지 try 안에 둔다 — 주문 조회나 문구 조립이 던져도 이미 끝난 출고·환불을 깨면 안 된다.
@@ -152,9 +185,9 @@ public class OrderNotificationService {
         return to == null || to.isBlank() ? null : to;
     }
 
-    private String itemLines(Order order) {
+    private String itemLines(Order order, Locale locale) {
         return order.getItems().stream()
-                .map(item -> messages.get(ADMIN_TRIGGERED_LOCALE, "email.itemLine",
+                .map(item -> messages.get(locale, "email.itemLine",
                         item.getProductName(), String.valueOf(item.getQuantity())))
                 .collect(Collectors.joining("\n"));
     }

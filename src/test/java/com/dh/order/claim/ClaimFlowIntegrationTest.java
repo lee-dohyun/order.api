@@ -152,6 +152,7 @@ class ClaimFlowIntegrationTest {
                 eq(List.of(new ProductApiClient.PartialRestoreItem(102L, 1))));
         assertThat(jdbc.queryForObject("SELECT status FROM inventory_compensations WHERE claim_id = ?", String.class, claim.id()))
                 .isEqualTo("DONE");
+        verify(notificationService).notifyClaimRefunded(eq(orderId), eq(claim.refundAmount()), eq(ClaimReason.CHANGE_OF_MIND));
     }
 
     @Test
@@ -253,6 +254,7 @@ class ClaimFlowIntegrationTest {
         // 등급 산정에서 뺄 금액: 품목 20,000 − 할인 몫 400
         assertThat(jdbc.queryForObject("SELECT returned_item_amount FROM orders WHERE id = ?", BigDecimal.class, orderId))
                 .isEqualByComparingTo("19600");
+        verify(notificationService).notifyClaimRefunded(eq(orderId), eq(approved.refundAmount()), eq(ClaimReason.CHANGE_OF_MIND));
     }
 
     @Test

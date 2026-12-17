@@ -22,6 +22,7 @@ import java.util.UUID;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.i18n.LocaleContextHolder;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -30,6 +31,7 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.dh.order.config.AuthApiClient;
+import com.dh.order.config.LocaleConfig;
 import com.dh.order.config.ProductApiClient;
 import com.dh.order.config.ProductApiClient.ResolvedOffer;
 import com.dh.order.config.ProductApiClient.ShippingQuoteItem;
@@ -143,6 +145,7 @@ public class OrderService {
         order.setChannel(channel);
         order.setCustomerId(requester.userId());
         order.setCustomerEmail(requester.userEmail());
+        order.setCustomerLocale(LocaleConfig.normalizeLanguage(LocaleContextHolder.getLocale()));
         // 소유자 계정이 없는 게스트 주문은 이 토큰이 유일한 접근 수단이다.
         if (requester.userId() == null && requester.userEmail() == null) {
             // 비회원은 창을 닫으면 주문을 다시 볼 방법이 메일뿐이라 이메일을 받는다(gateway#323).

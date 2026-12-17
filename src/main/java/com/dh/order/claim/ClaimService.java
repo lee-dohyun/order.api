@@ -24,6 +24,7 @@ import com.dh.order.dto.OrderDtos.Requester;
 import com.dh.order.payment.PaymentRepository;
 import com.dh.order.repository.OrderRepository;
 import com.dh.order.service.InventoryCompensator;
+import com.dh.order.service.OrderNotificationService;
 import com.dh.order.service.OrderStateException;
 
 /**
@@ -43,15 +44,18 @@ public class ClaimService {
     private final PaymentRepository paymentRepository;
     private final ProductApiClient productApiClient;
     private final InventoryCompensator compensator;
+    private final OrderNotificationService notificationService;
 
     public ClaimService(ClaimCommitter committer, OrderClaimRepository claimRepository, OrderRepository orderRepository,
-            PaymentRepository paymentRepository, ProductApiClient productApiClient, InventoryCompensator compensator) {
+            PaymentRepository paymentRepository, ProductApiClient productApiClient, InventoryCompensator compensator,
+            OrderNotificationService notificationService) {
         this.committer = committer;
         this.claimRepository = claimRepository;
         this.orderRepository = orderRepository;
         this.paymentRepository = paymentRepository;
         this.productApiClient = productApiClient;
         this.compensator = compensator;
+        this.notificationService = notificationService;
     }
 
     /**
@@ -230,6 +234,9 @@ public class ClaimService {
             ClaimRefundCalculator.Result amounts = calculate(claim, reason, completed);
             if (committer.complete(claimId, reason, completed.size(), amounts)) {
                 compensator.restoreClaimNow(claimId);
+                if (amounts.refundAmount().signum() > 0) {
+                    notificationService.notifyClaimRefunded(claim.getOrder().getId(), amounts.refundAmount(), reason);
+                }
                 return;
             }
             log.info("다른 클레임이 먼저 끝나 금액을 다시 계산한다 (claimId={}, attempt={})", claimId, attempt);

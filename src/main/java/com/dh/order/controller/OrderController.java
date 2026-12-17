@@ -306,6 +306,8 @@ public class OrderController {
         ShipmentResponse response = orderService.markDelivered(id);
         adminAuditLogger.record(admin, "SHIPMENT_DELIVER", "ORDER", String.valueOf(id),
                 "status=SHIPPED->DELIVERED");
+        // 배송완료 처리가 커밋된 뒤에 보낸다. 메일 실패는 서비스가 흡수하고 notification_failures 에 남긴다(#44).
+        notificationService.notifyDelivered(id, response.carrier(), response.trackingNumber());
         return ResponseEntity.ok(response);
     }
 
