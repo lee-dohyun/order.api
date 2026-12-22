@@ -78,6 +78,8 @@ logging:
     format:
       console: logstash
     json:
+      # message·stack_trace 의 이메일·휴대폰 번호를 가린다(gateway#432).
+      customizer: com.dh.order.config.PersonalDataMasker
       add:
         service: ${spring.application.name}
       rename:

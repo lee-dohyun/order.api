@@ -59,4 +59,31 @@ class StructuredLoggingConfigTest {
                 .containsEntry("userId", "user-sub-order")
                 .containsKey("timestamp");
     }
+
+    @Test
+    void 예외_메시지의_이메일과_전화번호는_가리고_추적_필드는_유지한다(CapturedOutput output) throws Exception {
+        MDC.put("trace_id", "abcdef0123456789abcdef0123456789");
+        MDC.put("requestId", "req-pii-001");
+        MDC.put("userId", "3f2a0101-2345-4678-9abc-010123456789");
+        try {
+            logger.error("pii-sentinel to=hong@example.com",
+                    new IllegalStateException("outer", new RuntimeException("<hong@example.com> +821099998888")));
+        } finally {
+            MDC.clear();
+        }
+
+        String line = output.getOut().lines()
+                .filter(l -> l.contains("pii-sentinel"))
+                .findFirst()
+                .orElseThrow();
+        assertThat(line).doesNotContain("hong", "99998888");
+
+        Map<String, Object> parsed = objectMapper.readValue(line, new TypeReference<>() {});
+        assertThat(parsed)
+                .containsEntry("message", "pii-sentinel to=***@example.com")
+                .containsEntry("traceId", "abcdef0123456789abcdef0123456789")
+                .containsEntry("requestId", "req-pii-001")
+                .containsEntry("userId", "3f2a0101-2345-4678-9abc-010123456789");
+        assertThat((String) parsed.get("stack_trace")).contains("<***@example.com> ***8888", "IllegalStateException");
+    }
 }
