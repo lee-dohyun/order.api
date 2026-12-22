@@ -2,8 +2,10 @@ package com.dh.order.repository;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.sql.Connection;
 import java.time.Duration;
 import java.time.LocalDateTime;
+import java.util.List;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -22,8 +24,9 @@ import com.dh.order.domain.Order;
 import com.dh.order.domain.OrderStatus;
 
 /**
- * 관리자 주문 검색(gateway#329). Criteria 의 replace()·like·null 컬럼 처리와 페이징 건수는 실제 Postgres 에서만
- * 의미가 있어 통합 테스트로 고정한다.
+ * 관리자 주문 검색(gateway#329) 및 V20 pg_trgm GIN 인덱스(order.api#79) 통합 테스트.
+ * Criteria 의 replace()·like·null 컬럼 처리, 페이징 건수, GIN 트라이그램 인덱스 존재 및 실행 계획은
+ * 실제 Postgres 에서만 의미가 있어 Testcontainers 통합 테스트로 고정한다.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE)
 @Testcontainers
@@ -116,7 +119,92 @@ class AdminOrderSearchIntegrationTest {
         assertThat(second.getContent()).extracting(Order::getOrdererName).containsExactly("박민수");
     }
 
-    private java.util.List<String> names(AdminOrderSearch search) {
+    @Test
+    @DisplayName("빈 문자열·공백 키워드는 조건 없음과 동일하게 전체를 반환한다")
+    void blankKeywordReturnsAll() {
+        assertThat(names(new AdminOrderSearch(null, null, null, "")))
+                .containsExactly("김철수", "이영희", "100%_할인", "박민수");
+        assertThat(names(new AdminOrderSearch(null, null, null, "   ")))
+                .containsExactly("김철수", "이영희", "100%_할인", "박민수");
+    }
+
+    @Test
+    @DisplayName("영문 대소문자가 섞인 주문자 이름·이메일·비회원 이메일도 대소문자 없이 부분 일치한다")
+    void caseInsensitivePartialMatchAcrossAllKeywordColumns() {
+        insert("PAID", "HongGilDong", "010-2222-3333", "MixedCase@Example.COM", "GuestUser@Example.COM",
+                BASE.minusHours(1));
+
+        assertThat(names(new AdminOrderSearch(null, null, null, "gildong"))).containsExactly("HongGilDong");
+        assertThat(names(new AdminOrderSearch(null, null, null, "MIXEDCASE"))).containsExactly("HongGilDong");
+        assertThat(names(new AdminOrderSearch(null, null, null, "guestuser@"))).containsExactly("HongGilDong");
+    }
+
+    @Test
+    @DisplayName("V20 마이그레이션으로 pg_trgm 확장과 관리자 검색 GIN 인덱스가 생성돼 있다")
+    void pgTrgmExtensionAndGinIndexesExist() {
+        Integer extCount = jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM pg_extension WHERE extname = 'pg_trgm'", Integer.class);
+        assertThat(extCount).isEqualTo(1);
+
+        List<String> ginIndexes = jdbcTemplate.queryForList(
+                "SELECT indexname FROM pg_indexes "
+                        + "WHERE schemaname = 'public' AND tablename = 'orders' "
+                        + "AND indexdef LIKE '%USING gin%' AND indexdef LIKE '%gin_trgm_ops%' "
+                        + "ORDER BY indexname",
+                String.class);
+
+        assertThat(ginIndexes).containsExactly(
+                "idx_orders_customer_email_trgm",
+                "idx_orders_guest_email_trgm",
+                "idx_orders_orderer_name_trgm",
+                "idx_orders_orderer_phone_digits_trgm");
+    }
+
+    @Test
+    @DisplayName("키워드·연락처 검색 쿼리가 V20 pg_trgm GIN 인덱스를 실행 계획에 채택한다")
+    void keywordAndPhoneQueriesUseTrigramGinIndexes() {
+        // 테스트 테이블 행 수가 적어 기본값으로는 Seq Scan 이 더 싸므로, 인덱스 매칭 가능성만 분리 검증한다.
+        String textPlan = explainWithoutSeqScan(
+                "SELECT id FROM orders "
+                        + "WHERE lower(orderer_name) LIKE '%홍길동%' ESCAPE '\\' "
+                        + "OR lower(customer_email) LIKE '%홍길동%' ESCAPE '\\' "
+                        + "OR lower(guest_email) LIKE '%홍길동%' ESCAPE '\\'");
+        assertThat(textPlan)
+                .contains("idx_orders_orderer_name_trgm")
+                .contains("idx_orders_customer_email_trgm")
+                .contains("idx_orders_guest_email_trgm");
+
+        String phonePlan = explainWithoutSeqScan(
+                "SELECT id FROM orders "
+                        + "WHERE lower(orderer_name) LIKE '%1234-5678%' ESCAPE '\\' "
+                        + "OR lower(customer_email) LIKE '%1234-5678%' ESCAPE '\\' "
+                        + "OR lower(guest_email) LIKE '%1234-5678%' ESCAPE '\\' "
+                        + "OR replace(replace(orderer_phone, '-', ''), ' ', '') LIKE '%12345678%' ESCAPE ''");
+        assertThat(phonePlan)
+                .contains("idx_orders_orderer_name_trgm")
+                .contains("idx_orders_customer_email_trgm")
+                .contains("idx_orders_guest_email_trgm")
+                .contains("idx_orders_orderer_phone_digits_trgm");
+    }
+
+    private String explainWithoutSeqScan(String sql) {
+        return jdbcTemplate.execute((Connection connection) -> {
+            try (var statement = connection.createStatement()) {
+                statement.execute("SET enable_seqscan = off");
+                try (var rs = statement.executeQuery("EXPLAIN " + sql)) {
+                    StringBuilder lines = new StringBuilder();
+                    while (rs.next()) {
+                        lines.append(rs.getString(1)).append('\n');
+                    }
+                    return lines.toString();
+                } finally {
+                    statement.execute("RESET enable_seqscan");
+                }
+            }
+        });
+    }
+
+    private List<String> names(AdminOrderSearch search) {
         return orderRepository.findAll(search.toSpecification(), ALL).getContent().stream()
                 .map(Order::getOrdererName).toList();
     }
