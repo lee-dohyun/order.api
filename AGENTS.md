@@ -100,12 +100,26 @@ Issue를 조회해 겹치는 작업이 이미 `In Progress`인지 확인하고, 
     나누지 말 것 — 결제 요청과 스케줄러, 파드 여러 개가 같은 행을 동시에 집는다.
   - 복원이 여러 번 나가도 안전한 근거는 product.api 쪽 멱등 판정(되돌릴 차감이 없으면 무시,
     product.api#116)이다. 그쪽 판정을 바꾸면 이 재시도가 재고를 불린다.
-  - 남은 한계: 복원이 계속 실패해도 알림은 없다(로그 `재고 복원 실패 - 재시도 예정`과
-    `inventory_compensations.attempts/last_error`뿐). 차감 요청이 `watch-timeout`보다 늦게 product.api에
+  - 복원이 계속 실패하면 게이지 `order_inventory_compensations_pending{status="RESTORING"}` 가 0 으로 돌아오지
+    않는다(#80, 원인은 `inventory_compensations.last_error`). 이 값을 보는 Alertmanager 규칙은 아직 없다. 차감 요청이 `watch-timeout`보다 늦게 product.api에
     도착하는 경우는 막지 못한다(HTTP 타임아웃 2초 대비 5분).
 - **환불의 재고 복원**은 `OrderController.refund`가 ① `orderService.refundOrder`(REFUNDED 전이 + Refund 저장 +
   복원 예약, 커밋) → ② `inventoryCompensator.restoreRefundNow`(트랜잭션 밖) 순서로 한다. 트랜잭션을 넓혀
   원격 호출을 안에 넣지 말 것.
+
+### 고객 통지와 재시도 (#80)
+
+- 메일·알림함 통지는 본 작업이 커밋된 **뒤** `OrderNotificationService.notify*` 로 보낸다. 실패는 호출자에게 던지지
+  않고 `notification_failures`(V15, V19)에 `PENDING` 으로 남으며, `NotificationRetryWorker` 가 1분부터 두 배씩
+  (상한 6시간) 최대 10회 다시 보낸다. 다 쓰거나 24시간이 지나면 `EXHAUSTED` 로 끝난다(`app.notification-retry.*`).
+- **집기 커밋 → 발송 → 결과 커밋** 순서를 합치지 말 것. 발송을 트랜잭션에 넣으면 SMTP 를 기다리는 동안 커넥션과
+  행 잠금을 쥔다. 집을 때 횟수를 먼저 올리는 것도 계약이다 — 뒤로 옮기면 발송 중 죽는 행이 끝없이 되살아난다.
+- 메일은 적어도 한 번이다(메일 서버가 받은 직후 죽으면 한 번 더 나갈 수 있다). 알림함은 `dedupKey` 로 멱등하다.
+- 새 통지 종류는 `NotificationKind` 에 넣고, 주문에서 다시 읽을 수 없는 본문 값만 `Params` 에 싣는다. 수신자 주소는
+  저장하지 않는다 — 개인정보를 복제하지 않고, 재발송 때 주문에서 다시 읽는다.
+- `EXHAUSTED` 를 사람이 처리했으면 `UPDATE notification_failures SET status = 'RESOLVED', resolved_at = now() WHERE id = ...`
+  로 닫는다. 닫지 않으면 `order_notification_failures_pending{status="EXHAUSTED"}` 가 계속 남는다.
+- 메트릭: `order_notification_total{kind,outcome=sent|failed}`(시도마다, 재시도 포함), 게이지 2종은 `BacklogMetrics`.
 
 ### 멱등성
 
@@ -169,7 +183,7 @@ Issue를 조회해 겹치는 작업이 이미 `In Progress`인지 확인하고, 
 
 테스트는 두 종류다. Mockito 단위 테스트(`OrderServiceTest` 등)와 Testcontainers 실 Postgres 통합 테스트
 (`*IntegrationTest` — `@SpringBootTest` + `@ServiceConnection`). `src/test/resources/application.properties`는
-재고 보상 스케줄러를 테스트에서 꺼 두는 용도 하나뿐이다(#34).
+스케줄러(재고 보상 #34, 통지 재시도·미해결 건수 #80)를 테스트에서 꺼 두는 용도뿐이다.
 
 Mockito 단위 테스트만으로는 **트랜잭션 전파도 멱등성도 마이그레이션 누락도 증명하지 못한다.** 목 리포지토리는
 읽기 전용 트랜잭션이 버렸을 save를 "성공"으로 보고한다(캐논 §3가 명시). 그런 변경은 배포된 엔드포인트를

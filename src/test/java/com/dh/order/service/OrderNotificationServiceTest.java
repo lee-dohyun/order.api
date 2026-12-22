@@ -3,6 +3,8 @@ package com.dh.order.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.contains;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -28,11 +30,13 @@ import com.dh.order.claim.ClaimReason;
 import com.dh.order.config.AuthApiClient;
 import com.dh.order.config.AuthApiClient.MemberNotification;
 import com.dh.order.config.Messages;
-import com.dh.order.domain.NotificationFailure;
 import com.dh.order.domain.Order;
 import com.dh.order.domain.OrderItem;
-import com.dh.order.repository.NotificationFailureRepository;
 import com.dh.order.repository.OrderRepository;
+import com.dh.order.service.NotificationFailureStore.Params;
+
+import io.micrometer.prometheusmetrics.PrometheusConfig;
+import io.micrometer.prometheusmetrics.PrometheusMeterRegistry;
 
 /** 결제 완료 통지 — 알림함 등록과 메일이 서로 독립이고, 어느 쪽 실패도 밖으로 새지 않는지(gateway#180). */
 class OrderNotificationServiceTest {
@@ -40,7 +44,8 @@ class OrderNotificationServiceTest {
     private JavaMailSender mailSender;
     private AuthApiClient authApiClient;
     private OrderRepository orderRepository;
-    private NotificationFailureRepository failureRepository;
+    private NotificationFailureStore failureStore;
+    private PrometheusMeterRegistry registry;
     private OrderNotificationService service;
 
     @BeforeEach
@@ -48,13 +53,14 @@ class OrderNotificationServiceTest {
         mailSender = mock(JavaMailSender.class);
         authApiClient = mock(AuthApiClient.class);
         orderRepository = mock(OrderRepository.class);
-        failureRepository = mock(NotificationFailureRepository.class);
+        failureStore = mock(NotificationFailureStore.class);
+        registry = new PrometheusMeterRegistry(PrometheusConfig.DEFAULT);
         ResourceBundleMessageSource source = new ResourceBundleMessageSource();
         source.setBasenames("messages");
         source.setDefaultEncoding("UTF-8");
         source.setFallbackToSystemLocale(false);
-        service = new OrderNotificationService(mailSender, authApiClient, orderRepository, failureRepository,
-                new Messages(source), "no-reply@test", "KRW");
+        service = new OrderNotificationService(mailSender, authApiClient, orderRepository, failureStore,
+                new Messages(source), registry, "no-reply@test", "KRW");
         LocaleContextHolder.setLocale(Locale.KOREAN);
     }
 
@@ -108,6 +114,9 @@ class OrderNotificationServiceTest {
 
         assertThatCode(() -> service.notifyPaid(order(1L, "sub-1", "a@test"))).doesNotThrowAnyException();
         verify(mailSender).send(any(SimpleMailMessage.class));
+        // 이미 나간 메일은 빼고 실패한 알림함만 재시도로 넘긴다(order.api#80).
+        verify(failureStore).record(eq(1L), eq(NotificationKind.PAID_INBOX), any(), contains("auth.api down"));
+        verify(failureStore, never()).record(any(), eq(NotificationKind.PAID), any(), any());
     }
 
     @Test
@@ -239,11 +248,11 @@ class OrderNotificationServiceTest {
 
         assertThatCode(() -> service.notifyShipped(9L, "CJ대한통운", "1")).doesNotThrowAnyException();
 
-        ArgumentCaptor<NotificationFailure> saved = ArgumentCaptor.forClass(NotificationFailure.class);
-        verify(failureRepository).save(saved.capture());
-        assertThat(saved.getValue().getOrderId()).isEqualTo(9L);
-        assertThat(saved.getValue().getKind()).isEqualTo("SHIPPED");
-        assertThat(saved.getValue().getLastError()).contains("smtp down");
+        verify(failureStore).record(eq(9L), eq(NotificationKind.SHIPPED),
+                eq(new Params("CJ대한통운", "1", null, null, null)), contains("smtp down"));
+        assertThat(registry.scrape())
+                .contains("order_notification_total{kind=\"SHIPPED\",outcome=\"failed\"} 1.0")
+                .contains("order_notification_total{kind=\"SHIPPED\",outcome=\"sent\"} 0.0");
     }
 
     @Test
@@ -251,7 +260,8 @@ class OrderNotificationServiceTest {
     void 기록_실패도_흡수() {
         orderWithItems(9L, "a@test");
         org.mockito.Mockito.doThrow(new MailSendException("smtp down")).when(mailSender).send(any(SimpleMailMessage.class));
-        when(failureRepository.save(any())).thenThrow(new IllegalStateException("db down"));
+        org.mockito.Mockito.doThrow(new IllegalStateException("db down"))
+                .when(failureStore).record(any(), any(), any(), any());
 
         assertThatCode(() -> service.notifyRefunded(9L, BigDecimal.ONE, null)).doesNotThrowAnyException();
     }
@@ -264,6 +274,6 @@ class OrderNotificationServiceTest {
         service.notifyShipped(9L, "CJ대한통운", "1");
 
         verify(mailSender, never()).send(any(SimpleMailMessage.class));
-        verify(failureRepository, never()).save(any());
+        verify(failureStore, never()).record(any(), any(), any(), any());
     }
 }
