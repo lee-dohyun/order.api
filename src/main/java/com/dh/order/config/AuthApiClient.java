@@ -54,7 +54,8 @@ public class AuthApiClient {
         URI uri = URI.create(baseUrl + "/internal/member-grades/members/"
                 + URLEncoder.encode(userId, StandardCharsets.UTF_8));
         try {
-            HttpRequest request = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(2)).GET().build();
+            HttpRequest request = RequestCorrelationFilter.withCorrelationHeader(HttpRequest.newBuilder(uri))
+                    .timeout(Duration.ofSeconds(2)).GET().build();
             HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() == 404) {
                 return Optional.empty();
@@ -90,7 +91,7 @@ public class AuthApiClient {
     public boolean sendNotification(MemberNotification notification) {
         URI uri = URI.create(baseUrl + "/internal/notifications");
         try {
-            HttpRequest request = HttpRequest.newBuilder(uri)
+            HttpRequest request = RequestCorrelationFilter.withCorrelationHeader(HttpRequest.newBuilder(uri))
                     .timeout(Duration.ofSeconds(2))
                     .header("Content-Type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(notification)))

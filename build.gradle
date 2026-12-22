@@ -23,7 +23,7 @@ ext {
 	set('snippetsDir', file("build/generated-snippets"))
 	// 이미지 스캔 경고 중 Boot 4.0.8 이 관리하는 버전보다 뒤에 수정본이 나온 것들(gateway#348).
 	// Boot 를 올려 관리 버전이 이 값을 넘어서면 해당 줄을 지운다 - 남겨 두면 오히려 낮은 버전에 묶인다.
-	set('tomcat.version', '11.0.27')
+	set('tomcat.version', '11.0.29')
 	set('jackson-bom.version', '3.1.7')
 	set('jackson-2-bom.version', '2.21.7')
 }
