@@ -69,7 +69,7 @@ Issue를 조회해 겹치는 작업이 이미 `In Progress`인지 확인하고, 
 쓰기 메서드를 추가하면 읽기 전용 트랜잭션에 합류해 **UPDATE가 예외도 로그도 없이 사라진다**
 (캐논 §3, posselect #211).
 
-- `createOrder`는 `Propagation.NOT_SUPPORTED`다. 가격 확정이 원격 HTTP(5초 타임아웃)라 트랜잭션 안에서
+- `createOrder`는 `Propagation.NOT_SUPPORTED`다. 가격 확정이 원격 HTTP(2초 타임아웃)라 트랜잭션 안에서
   기다리면 커넥션을 잡은 채 네트워크를 기다리게 되기 때문이고, 저장은 `orderRepository.save()`가 자체
   트랜잭션으로 한다. **이걸 평범한 `@Transactional`로 "정리"하지 말 것** — 커넥션 홀드와 readOnly 함정을
   동시에 되살린다.

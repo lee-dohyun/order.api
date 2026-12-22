@@ -419,7 +419,7 @@ public class OrderService {
 
         // 복원이 진행 중인 주문은 받지 않는다 - 지금 차감하면 뒤따라 도착한 복원이 그 차감을 되돌린다.
         if (!inventoryCompensationStore.beginPayment(order.getId())) {
-            throw new OrderStateException("order.inventoryUnavailable");
+            throw new UpstreamUnavailableException("order.inventoryUnavailable");
         }
 
         // 재고 차감(원격 HTTP) - 트랜잭션 밖에서 호출해 커넥션을 붙잡지 않는다. 멱등성 키는
