@@ -205,6 +205,7 @@ Mockito 단위 테스트만으로는 **트랜잭션 전파도 멱등성도 마�
 - [gateway](../gateway) — 단일 진입점. 다만 이 서비스는 헤더가 아니라 토큰을 직접 검증한다(위 참고).
 - [product.api](../product.api) — 가격 확정(`/internal/variants/resolve`)과 재고 차감·복원
   (`/internal/inventory/deduct|restore`)의 상대편. 이 두 계약이 바뀌면 `ProductApiClient`를 같이 고쳐야 한다.
+  반대 방향으로는 저쪽이 `/internal/orders/**`(리뷰 자격)와 `/internal/product-sales/top`(베스트 상품, gateway#414)을 부른다.
 - [customer.front](../customer.front) — 주문/결제 화면. 게스트 토큰을 저장하고 되돌려 보내는 쪽.
 - [admin.front](../admin.front) — 전체 주문 조회·운송장 등록·배송완료·환불의 유일한 정상 경로(staff realm).
 
