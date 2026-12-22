@@ -92,7 +92,8 @@ public class ProductApiClient {
     public ShippingQuote quoteShipping(List<ShippingQuoteItem> items) {
         try {
             String json = objectMapper.writeValueAsString(Map.of("items", items));
-            HttpRequest request = HttpRequest.newBuilder(URI.create(baseUrl + "/internal/offers/shipping-quote"))
+            HttpRequest request = RequestCorrelationFilter.withCorrelationHeader(
+                            HttpRequest.newBuilder(URI.create(baseUrl + "/internal/offers/shipping-quote")))
                     .header("Content-Type", "application/json")
                     .timeout(Duration.ofSeconds(2))
                     .POST(HttpRequest.BodyPublishers.ofString(json))
@@ -160,7 +161,8 @@ public class ProductApiClient {
         URI uri = URI.create(baseUrl + "/api/products/" + productId + "/variants");
         try {
             HttpResponse<String> response = httpClient.send(
-                    HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(2)).GET().build(),
+                    RequestCorrelationFilter.withCorrelationHeader(HttpRequest.newBuilder(uri))
+                            .timeout(Duration.ofSeconds(2)).GET().build(),
                     HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() == 404) {
                 return List.of();
@@ -208,7 +210,8 @@ public class ProductApiClient {
         try {
             String json = objectMapper.writeValueAsString(Map.of("orderId", orderId, "claimKey", claimKey, "items", items));
             HttpResponse<String> response = httpClient.send(
-                    HttpRequest.newBuilder(URI.create(baseUrl + "/internal/inventory/deduct-claim"))
+                    RequestCorrelationFilter.withCorrelationHeader(
+                                    HttpRequest.newBuilder(URI.create(baseUrl + "/internal/inventory/deduct-claim")))
                             .header("Content-Type", "application/json")
                             .timeout(Duration.ofSeconds(2))
                             .POST(HttpRequest.BodyPublishers.ofString(json))
@@ -253,7 +256,8 @@ public class ProductApiClient {
     public void restorePartial(Long orderId, String claimKey, List<PartialRestoreItem> items) {
         try {
             String json = objectMapper.writeValueAsString(Map.of("orderId", orderId, "claimKey", claimKey, "items", items));
-            HttpRequest request = HttpRequest.newBuilder(URI.create(baseUrl + "/internal/inventory/restore-partial"))
+            HttpRequest request = RequestCorrelationFilter.withCorrelationHeader(
+                            HttpRequest.newBuilder(URI.create(baseUrl + "/internal/inventory/restore-partial")))
                     .header("Content-Type", "application/json")
                     .timeout(Duration.ofSeconds(2))
                     .POST(HttpRequest.BodyPublishers.ofString(json))
@@ -286,7 +290,7 @@ public class ProductApiClient {
         String joined = ids.stream().map(String::valueOf).collect(Collectors.joining(","));
         URI uri = URI.create(baseUrl + "/internal/offers/resolve?" + param + "=" + joined);
         try {
-            HttpRequest request = HttpRequest.newBuilder(uri)
+            HttpRequest request = RequestCorrelationFilter.withCorrelationHeader(HttpRequest.newBuilder(uri))
                     .timeout(Duration.ofSeconds(2))
                     .GET()
                     .build();
@@ -349,7 +353,8 @@ public class ProductApiClient {
 
         try {
             String json = objectMapper.writeValueAsString(body);
-            HttpRequest request = HttpRequest.newBuilder(URI.create(baseUrl + "/internal/inventory/deduct"))
+            HttpRequest request = RequestCorrelationFilter.withCorrelationHeader(
+                            HttpRequest.newBuilder(URI.create(baseUrl + "/internal/inventory/deduct")))
                     .header("Content-Type", "application/json")
                     .timeout(Duration.ofSeconds(2))
                     .POST(HttpRequest.BodyPublishers.ofString(json))
@@ -395,7 +400,8 @@ public class ProductApiClient {
 
         try {
             String json = objectMapper.writeValueAsString(body);
-            HttpRequest request = HttpRequest.newBuilder(URI.create(baseUrl + "/internal/inventory/restore"))
+            HttpRequest request = RequestCorrelationFilter.withCorrelationHeader(
+                            HttpRequest.newBuilder(URI.create(baseUrl + "/internal/inventory/restore")))
                     .header("Content-Type", "application/json")
                     .timeout(Duration.ofSeconds(2))
                     .POST(HttpRequest.BodyPublishers.ofString(json))
