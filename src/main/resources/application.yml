@@ -2,6 +2,9 @@ spring:
   application:
     name: order.api
 
+  lifecycle:
+    timeout-per-shutdown-phase: 20s
+
   datasource:
     url: jdbc:postgresql://${DB_HOST:orders-postgres.customer.svc.cluster.local}:${DB_PORT:5432}/${DB_NAME:ordersdb}
     username: ${DB_USER:orders_user}
@@ -40,6 +43,9 @@ spring:
 
 server:
   port: ${SERVER_PORT:8080}
+  # 배포·재시작 때 처리 중인 요청을 마치고 내려간다(gateway#418). Boot 3.4+ 의 기본값이지만 명시한다.
+  # 파드 종료 예산: preStop 5초 + 아래 20초 < terminationGracePeriodSeconds 45초 (~/msa 매니페스트).
+  shutdown: graceful
 
 management:
   endpoints:
