@@ -18,6 +18,12 @@ spring:
       hibernate:
         format_sql: true
 
+  # 기본값은 1 이라 메일 서버가 느릴 때 통지 재시도가 재고 보상 스케줄러까지 세운다. 작업 3개가 따로 돈다.
+  task:
+    scheduling:
+      pool:
+        size: 3
+
   flyway:
     enabled: true
     baseline-on-migrate: true
@@ -40,6 +46,12 @@ spring:
           auth: ${MAIL_SMTP_AUTH:true}
           starttls:
             enable: ${MAIL_SMTP_STARTTLS:true}
+          # JavaMail 의 기본 타임아웃은 무한이다. 메일 서버가 응답 없이 멈추면 결제 요청 스레드와 통지 재시도
+          # 스레드가 영원히 묶인다(order.api#80). 단위는 밀리초.
+          # 응답 대기를 짧게 잡으면 서버가 이미 받은 메일을 실패로 보고 재시도 때 또 보내므로 넉넉히 둔다.
+          connectiontimeout: 5000
+          timeout: 60000
+          writetimeout: 60000
 
 server:
   port: ${SERVER_PORT:8080}
@@ -88,6 +100,16 @@ app:
     watch-timeout: ${INVENTORY_COMPENSATION_WATCH_TIMEOUT:5m}
     retry-delay: ${INVENTORY_COMPENSATION_RETRY_DELAY:1m}
     max-retry-delay: ${INVENTORY_COMPENSATION_MAX_RETRY_DELAY:1h}
+  # 고객 통지 재시도(order.api#80). 간격은 1분부터 두 배씩(상한 6시간), 10회를 다 쓰면 약 14시간 반이다.
+  # max-age 는 서비스가 오래 멈췄다 살아났을 때 철 지난 안내가 나가지 않게 하는 상한이라 그보다 길어야 한다.
+  # lease 는 발송 한 번이 걸릴 수 있는 시간(위 SMTP 타임아웃 × 왕복 수)보다 길어야 중복 발송이 없다.
+  notification-retry:
+    poll-interval: ${NOTIFICATION_RETRY_POLL_INTERVAL:60s}
+    retry-delay: ${NOTIFICATION_RETRY_DELAY:1m}
+    max-retry-delay: ${NOTIFICATION_RETRY_MAX_DELAY:6h}
+    max-attempts: ${NOTIFICATION_RETRY_MAX_ATTEMPTS:10}
+    max-age: ${NOTIFICATION_RETRY_MAX_AGE:24h}
+    lease: ${NOTIFICATION_RETRY_LEASE:10m}
 
 resilience4j:
   circuitbreaker:
@@ -109,4 +131,6 @@ resilience4j:
           - com.dh.order.service.OutOfStockException
           - com.dh.order.service.ExchangeOutOfStockException
       authApi:
+        baseConfig: default
+      authApiNotification:
         baseConfig: default
