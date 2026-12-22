@@ -24,6 +24,7 @@ import org.springframework.test.context.DynamicPropertySource;
 
 import com.dh.order.domain.OrderItem;
 import com.dh.order.service.OrderStateException;
+import com.dh.order.service.UpstreamUnavailableException;
 import com.sun.net.httpserver.HttpServer;
 
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
@@ -86,6 +87,7 @@ class ProductApiClientDeductTest {
         for (int i = 0; i < 10; i++) {
             assertThatThrownBy(() -> client.deductInventory(1L, items()))
                     .isInstanceOf(OrderStateException.class)
+                    .isNotInstanceOf(UpstreamUnavailableException.class)
                     .hasMessage("order.outOfStock");
         }
 
@@ -99,7 +101,7 @@ class ProductApiClientDeductTest {
         status.set(500);
 
         assertThatThrownBy(() -> client.deductInventory(1L, items()))
-                .isInstanceOf(OrderStateException.class)
+                .isInstanceOf(UpstreamUnavailableException.class)
                 .hasMessage("order.inventoryUnavailable");
 
         assertThat(breaker.getMetrics().getNumberOfFailedCalls()).isEqualTo(1);

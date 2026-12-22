@@ -20,6 +20,7 @@ import org.springframework.stereotype.Component;
 import com.dh.order.domain.OrderItem;
 import com.dh.order.service.OrderStateException;
 import com.dh.order.service.OutOfStockException;
+import com.dh.order.service.UpstreamUnavailableException;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -59,7 +60,7 @@ public class ProductApiClient {
 
     public Map<Long, ResolvedOffer> resolveOffersFallback(List<Long> offerIds, Throwable t) {
         log.warn("서킷브레이커/폴백 동작 - 상품 서비스 호출 불가 (offerIds={})", offerIds, t);
-        throw new OrderStateException("order.catalogUnavailable");
+        throw new UpstreamUnavailableException("order.catalogUnavailable");
     }
 
     /**
@@ -77,7 +78,7 @@ public class ProductApiClient {
 
     public Map<Long, ResolvedOffer> resolveFeaturedOffersByVariantFallback(List<Long> variantIds, Throwable t) {
         log.warn("서킷브레이커/폴백 동작 - 상품 서비스 호출 불가 (variantIds={})", variantIds, t);
-        throw new OrderStateException("order.catalogUnavailable");
+        throw new UpstreamUnavailableException("order.catalogUnavailable");
     }
 
     /**
@@ -101,13 +102,13 @@ public class ProductApiClient {
             HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() >= 400) {
                 log.warn("배송비 견적 조회 실패 (status={}, body={})", response.statusCode(), response.body());
-                throw new OrderStateException("order.catalogUnavailable");
+                throw new UpstreamUnavailableException("order.catalogUnavailable");
             }
             ShippingQuote quote = objectMapper.readValue(response.body(), ShippingQuote.class);
             BigDecimal fee = quote.shippingFee();
             if (fee == null || fee.signum() < 0) {
                 log.warn("배송비 견적 응답이 올바르지 않다 (body={})", response.body());
-                throw new OrderStateException("order.catalogUnavailable");
+                throw new UpstreamUnavailableException("order.catalogUnavailable");
             }
             // 반품 배송비는 이 필드를 싣지 않는 product.api(배포 순서 역전)와도 동작해야 하므로 없으면 0 이다.
             BigDecimal returnFee = quote.returnShippingFee() == null || quote.returnShippingFee().signum() < 0
@@ -115,17 +116,17 @@ public class ProductApiClient {
             return new ShippingQuote(fee, returnFee);
         } catch (IOException e) {
             log.warn("상품 서비스 연결 실패 (배송비 견적, items={})", items, e);
-            throw new OrderStateException("order.catalogUnavailable");
+            throw new UpstreamUnavailableException("order.catalogUnavailable");
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             log.warn("상품 서비스 호출 중단 (배송비 견적, items={})", items, e);
-            throw new OrderStateException("order.catalogUnavailable");
+            throw new UpstreamUnavailableException("order.catalogUnavailable");
         }
     }
 
     public ShippingQuote quoteShippingFallback(List<ShippingQuoteItem> items, Throwable t) {
         log.warn("서킷브레이커/폴백 동작 - 상품 서비스 호출 불가 (배송비 견적, items={})", items, t);
-        throw new OrderStateException("order.catalogUnavailable");
+        throw new UpstreamUnavailableException("order.catalogUnavailable");
     }
 
     /**
@@ -169,7 +170,7 @@ public class ProductApiClient {
             }
             if (response.statusCode() >= 400) {
                 log.warn("옵션 목록 조회 실패 (productId={}, status={})", productId, response.statusCode());
-                throw new OrderStateException("order.catalogUnavailable");
+                throw new UpstreamUnavailableException("order.catalogUnavailable");
             }
             return objectMapper.readValue(response.body(), new TypeReference<List<VariantPayload>>() {
             }).stream()
@@ -177,16 +178,16 @@ public class ProductApiClient {
                     .toList();
         } catch (IOException e) {
             log.warn("상품 서비스 연결 실패 (옵션 목록, productId={})", productId, e);
-            throw new OrderStateException("order.catalogUnavailable");
+            throw new UpstreamUnavailableException("order.catalogUnavailable");
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            throw new OrderStateException("order.catalogUnavailable");
+            throw new UpstreamUnavailableException("order.catalogUnavailable");
         }
     }
 
     public List<VariantOption> listVariantsFallback(Long productId, Throwable t) {
         log.warn("서킷브레이커/폴백 동작 - 옵션 목록 조회 불가 (productId={})", productId, t);
-        throw new OrderStateException("order.catalogUnavailable");
+        throw new UpstreamUnavailableException("order.catalogUnavailable");
     }
 
     /** 옵션 값들을 "블랙 / L" 처럼 잇는다. 값이 없는 단일 옵션 상품은 "기본". */
@@ -223,14 +224,14 @@ public class ProductApiClient {
             }
             if (response.statusCode() >= 400) {
                 log.warn("교환 차감 실패 (orderId={}, status={}, body={})", orderId, response.statusCode(), response.body());
-                throw new OrderStateException("order.inventoryUnavailable");
+                throw new UpstreamUnavailableException("order.inventoryUnavailable");
             }
         } catch (IOException e) {
             log.warn("재고 서비스 연결 실패 (교환 차감, orderId={})", orderId, e);
-            throw new OrderStateException("order.inventoryUnavailable");
+            throw new UpstreamUnavailableException("order.inventoryUnavailable");
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            throw new OrderStateException("order.inventoryUnavailable");
+            throw new UpstreamUnavailableException("order.inventoryUnavailable");
         }
     }
 
@@ -239,7 +240,7 @@ public class ProductApiClient {
             throw e;
         }
         log.warn("서킷브레이커/폴백 동작 - 교환 차감 불가 (orderId={})", orderId, t);
-        throw new OrderStateException("order.inventoryUnavailable");
+        throw new UpstreamUnavailableException("order.inventoryUnavailable");
     }
 
     /** 부분 복원 한 줄(gateway#320). */
@@ -266,21 +267,21 @@ public class ProductApiClient {
             if (response.statusCode() >= 400) {
                 log.warn("부분 재고 복원 실패 (orderId={}, claimKey={}, status={}, body={})",
                         orderId, claimKey, response.statusCode(), response.body());
-                throw new OrderStateException("order.inventoryUnavailable");
+                throw new UpstreamUnavailableException("order.inventoryUnavailable");
             }
         } catch (IOException e) {
             log.warn("재고 서비스 연결 실패 (부분 복원, orderId={})", orderId, e);
-            throw new OrderStateException("order.inventoryUnavailable");
+            throw new UpstreamUnavailableException("order.inventoryUnavailable");
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             log.warn("재고 서비스 호출 중단 (부분 복원, orderId={})", orderId, e);
-            throw new OrderStateException("order.inventoryUnavailable");
+            throw new UpstreamUnavailableException("order.inventoryUnavailable");
         }
     }
 
     public void restorePartialFallback(Long orderId, String claimKey, List<PartialRestoreItem> items, Throwable t) {
         log.warn("서킷브레이커/폴백 동작 - 부분 재고 복원 불가 (orderId={}, claimKey={})", orderId, claimKey, t);
-        throw new OrderStateException("order.inventoryUnavailable");
+        throw new UpstreamUnavailableException("order.inventoryUnavailable");
     }
 
     private List<ResolvedOffer> fetchOffers(String param, List<Long> ids) {
@@ -297,17 +298,17 @@ public class ProductApiClient {
             HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() >= 400) {
                 log.warn("오퍼 확정 조회 실패 (status={}, body={})", response.statusCode(), response.body());
-                throw new OrderStateException("order.catalogUnavailable");
+                throw new UpstreamUnavailableException("order.catalogUnavailable");
             }
             return objectMapper.readValue(response.body(), new TypeReference<List<ResolvedOffer>>() {
             });
         } catch (IOException e) {
             log.warn("상품 서비스 연결 실패 ({}={})", param, ids, e);
-            throw new OrderStateException("order.catalogUnavailable");
+            throw new UpstreamUnavailableException("order.catalogUnavailable");
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             log.warn("상품 서비스 호출 중단 ({}={})", param, ids, e);
-            throw new OrderStateException("order.catalogUnavailable");
+            throw new UpstreamUnavailableException("order.catalogUnavailable");
         }
     }
 
@@ -368,16 +369,16 @@ public class ProductApiClient {
             }
             if (response.statusCode() >= 400) {
                 log.warn("재고 차감 실패 (orderId={}, status={}, body={})", orderId, response.statusCode(), response.body());
-                throw new OrderStateException("order.inventoryUnavailable");
+                throw new UpstreamUnavailableException("order.inventoryUnavailable");
             }
         } catch (IOException e) {
             // OrderStateException은 메시지 키만 들고 다녀서 cause를 못 싣는다 — 원인은 여기서 로그로 남긴다.
             log.warn("재고 서비스 연결 실패 (orderId={})", orderId, e);
-            throw new OrderStateException("order.inventoryUnavailable");
+            throw new UpstreamUnavailableException("order.inventoryUnavailable");
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             log.warn("재고 서비스 호출 중단 (orderId={})", orderId, e);
-            throw new OrderStateException("order.inventoryUnavailable");
+            throw new UpstreamUnavailableException("order.inventoryUnavailable");
         }
     }
 
@@ -388,7 +389,7 @@ public class ProductApiClient {
             throw outOfStock;
         }
         log.warn("서킷브레이커/폴백 동작 - 재고 서비스 호출 불가 (orderId={})", orderId, t);
-        throw new OrderStateException("order.inventoryUnavailable");
+        throw new UpstreamUnavailableException("order.inventoryUnavailable");
     }
 
     @CircuitBreaker(name = "productApi", fallbackMethod = "restoreInventoryFallback")
@@ -409,20 +410,20 @@ public class ProductApiClient {
             HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() >= 400) {
                 log.warn("재고 복원 실패 (orderId={}, status={}, body={})", orderId, response.statusCode(), response.body());
-                throw new OrderStateException("order.inventoryUnavailable");
+                throw new UpstreamUnavailableException("order.inventoryUnavailable");
             }
         } catch (IOException e) {
             log.warn("재고 서비스 연결 실패 (orderId={})", orderId, e);
-            throw new OrderStateException("order.inventoryUnavailable");
+            throw new UpstreamUnavailableException("order.inventoryUnavailable");
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             log.warn("재고 서비스 호출 중단 (orderId={})", orderId, e);
-            throw new OrderStateException("order.inventoryUnavailable");
+            throw new UpstreamUnavailableException("order.inventoryUnavailable");
         }
     }
 
     public void restoreInventoryFallback(Long orderId, List<com.dh.order.dto.OrderDtos.OrderItemResponse> items, Throwable t) {
         log.warn("서킷브레이커/폴백 동작 - 재고 복원 불가 (orderId={})", orderId, t);
-        throw new OrderStateException("order.inventoryUnavailable");
+        throw new UpstreamUnavailableException("order.inventoryUnavailable");
     }
 }
