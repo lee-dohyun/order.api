@@ -123,7 +123,11 @@ public class OrderDtos {
             String guestToken,
             List<com.dh.order.claim.ClaimDtos.ClaimResponse> claims,
             /** 주문 전체 환불 내역(gateway#329). 환불 전에는 null. 상품별 취소·반품 환불은 claims 에 있다. */
-            RefundResponse refund) {
+            RefundResponse refund,
+            /** 미결제 주문 결제 유효기간 만료 시각(order.api#91, V21). */
+            LocalDateTime expiresAt,
+            /** 주문 취소 사유 코드(예: PAYMENT_EXPIRED, order.api#91, V21). */
+            String cancelReason) {
     }
 
     public record CreateShipmentRequest(
@@ -156,7 +160,9 @@ public class OrderDtos {
             String status,
             BigDecimal totalPrice,
             int itemCount,
-            LocalDateTime createdAt) {
+            LocalDateTime createdAt,
+            LocalDateTime expiresAt,
+            String cancelReason) {
     }
 
     public record OrderAdminSummaryResponse(

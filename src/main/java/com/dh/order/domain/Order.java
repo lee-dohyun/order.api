@@ -1,6 +1,7 @@
 package com.dh.order.domain;
 
 import java.math.BigDecimal;
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
@@ -27,6 +28,8 @@ import lombok.Setter;
 @Setter
 @NoArgsConstructor
 public class Order {
+
+    public static final String CANCEL_REASON_PAYMENT_EXPIRED = "PAYMENT_EXPIRED";
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
@@ -150,6 +153,14 @@ public class Order {
     @Column(name = "paid_at")
     private LocalDateTime paidAt;
 
+    /** 미결제 주문 결제 유효기간 만료 시각(order.api#91, V21). */
+    @Column(name = "expires_at")
+    private LocalDateTime expiresAt;
+
+    /** 주문 취소 사유 코드(예: PAYMENT_EXPIRED, order.api#91, V21). */
+    @Column(name = "cancel_reason", length = 50)
+    private String cancelReason;
+
     @OneToMany(mappedBy = "order", cascade = CascadeType.ALL, orphanRemoval = true, fetch = FetchType.LAZY)
     private List<OrderItem> items = new ArrayList<>();
 
@@ -173,6 +184,12 @@ public class Order {
      * 셋 다 해당하지 않으면 거부다. 특히 게스트 주문에 토큰 없이 접근하는 것을
      * "소유자가 없으니 통과"로 처리하면 안 된다 — 그게 #214의 취약점이었다.
      */
+    /** 결제 유효기간이 지났는지 판정한다. {@code expiresAt} 이 없는 레거시 행은 생성 시각 + 기본 유효기간으로 계산한다. */
+    public boolean isExpired(LocalDateTime now, Duration fallbackTtl) {
+        LocalDateTime deadline = expiresAt != null ? expiresAt : createdAt.plus(fallbackTtl);
+        return !now.isBefore(deadline);
+    }
+
     public boolean isAccessibleBy(String userId, String userEmail, String presentedGuestToken) {
         if (customerId != null) {
             return customerId.equals(userId);

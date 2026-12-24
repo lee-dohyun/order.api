@@ -76,7 +76,8 @@ class OrderCreationPricingTest {
                 mock(InventoryCompensationStore.class),
                 mock(InventoryCompensator.class),
                 authApiClient,
-                mock(com.dh.order.claim.OrderClaimRepository.class));
+                mock(com.dh.order.claim.OrderClaimRepository.class),
+                30L);
     }
 
     // ------------------------------------------------------------------ variantId(호환) 경로
@@ -88,6 +89,7 @@ class OrderCreationPricingTest {
         OrderResponse response = orderService.createOrder(1L, 주문요청(SKU, 2), 게스트(), null);
 
         assertThat(response.totalPrice()).isEqualByComparingTo(카탈로그_가격.multiply(BigDecimal.valueOf(2)));
+        assertThat(response.expiresAt()).isNotNull();
         assertThat(response.items()).singleElement()
                 .satisfies(item -> assertThat(item.price()).isEqualByComparingTo(카탈로그_가격));
     }

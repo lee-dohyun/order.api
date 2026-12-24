@@ -5,6 +5,7 @@ import java.math.RoundingMode;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
@@ -22,6 +23,7 @@ import java.util.UUID;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.i18n.LocaleContextHolder;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.PageRequest;
@@ -76,6 +78,7 @@ public class OrderService {
     private final InventoryCompensator inventoryCompensator;
     private final AuthApiClient authApiClient;
     private final com.dh.order.claim.OrderClaimRepository claimRepository;
+    private final Duration unpaidExpiration;
 
     public OrderService(
             OrderRepository orderRepository,
@@ -89,7 +92,8 @@ public class OrderService {
             InventoryCompensationStore inventoryCompensationStore,
             InventoryCompensator inventoryCompensator,
             AuthApiClient authApiClient,
-            com.dh.order.claim.OrderClaimRepository claimRepository) {
+            com.dh.order.claim.OrderClaimRepository claimRepository,
+            @Value("${app.order.unpaid-expiration-minutes:30}") long unpaidExpirationMinutes) {
         this.orderRepository = orderRepository;
         this.shipmentRepository = shipmentRepository;
         this.paymentRepository = paymentRepository;
@@ -102,6 +106,7 @@ public class OrderService {
         this.inventoryCompensator = inventoryCompensator;
         this.authApiClient = authApiClient;
         this.claimRepository = claimRepository;
+        this.unpaidExpiration = Duration.ofMinutes(unpaidExpirationMinutes);
     }
 
     /**
@@ -200,6 +205,7 @@ public class OrderService {
         applyGradeDiscount(order, total, requester);
         order.setIdempotencyKey(idempotencyKey);
         order.setIdempotencyRequestHash(requestHash);
+        order.setExpiresAt(LocalDateTime.now().plus(unpaidExpiration));
 
         Order saved;
         try {
@@ -353,7 +359,7 @@ public class OrderService {
                 : PageRequest.of(Math.max(page, 0), Math.min(Math.max(size, 1), MAX_MY_ORDERS_PAGE_SIZE));
         return orderRepository.findMineBetween(customerId, customerEmail, start, end, pageable).stream()
                 .map(o -> new OrderSummaryResponse(o.getId(), o.getStatus().name(), o.getTotalPrice(),
-                        o.getItems().size(), o.getCreatedAt()))
+                        o.getItems().size(), o.getCreatedAt(), o.getExpiresAt(), o.getCancelReason()))
                 .toList();
     }
 
@@ -413,14 +419,9 @@ public class OrderService {
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public OrderResponse payOrder(Long id, Requester requester) {
         Order order = loadAccessibleWithItems(id, requester);
-        if (order.getStatus() != OrderStatus.CREATED) {
-            throw new OrderStateException("order.alreadyPaid", String.valueOf(id));
-        }
-
-        // 복원이 진행 중인 주문은 받지 않는다 - 지금 차감하면 뒤따라 도착한 복원이 그 차감을 되돌린다.
-        if (!inventoryCompensationStore.beginPayment(order.getId())) {
-            throw new UpstreamUnavailableException("order.inventoryUnavailable");
-        }
+        // 행 잠금 아래에서 상태·만료 여부를 확인하고 결제 시도 행(WATCHING)을 남긴다(order.api#34, #91).
+        // 복원 진행 중이거나 유효기간이 지난 주문이면 여기서 거절해 재고 차감이 나가지 않게 한다.
+        orderPaymentFinalizer.beginPaymentIfOpen(order.getId(), LocalDateTime.now(), unpaidExpiration);
 
         // 재고 차감(원격 HTTP) - 트랜잭션 밖에서 호출해 커넥션을 붙잡지 않는다. 멱등성 키는
         // 주문 ID(deductInventory가 {"orderId":..., "items":[...]}를 보낸다) - product.api의
@@ -658,7 +659,9 @@ public class OrderService {
                 // 주문 전체 환불(gateway#329). 관리자 상세와 고객 상세가 같이 쓴다 — 환불 안내 메일에 이미 금액·사유가 간다.
                 order.getId() == null ? null
                         : refundRepository.findFirstByPaymentOrderIdOrderByIdDesc(order.getId())
-                                .map(r -> toRefundResponse(order, r)).orElse(null));
+                                .map(r -> toRefundResponse(order, r)).orElse(null),
+                order.getExpiresAt(),
+                order.getCancelReason());
     }
 
     private RefundResponse toRefundResponse(Order order, Refund refund) {

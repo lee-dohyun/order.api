@@ -5,22 +5,25 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
 import java.math.BigDecimal;
+import java.time.Duration;
+import java.time.LocalDateTime;
 import java.util.Optional;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InOrder;
-import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.Mockito;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import com.dh.order.config.AuthApiClient;
 import com.dh.order.config.ProductApiClient;
 import com.dh.order.domain.Order;
 import com.dh.order.domain.OrderItem;
@@ -64,9 +67,11 @@ class OrderServiceTest {
     private InventoryCompensator inventoryCompensator;
 
     @Mock
+    private AuthApiClient authApiClient;
+
+    @Mock
     private com.dh.order.claim.OrderClaimRepository claimRepository;
 
-    @InjectMocks
     private OrderService orderService;
 
     private Order order;
@@ -74,6 +79,20 @@ class OrderServiceTest {
 
     @BeforeEach
     void setUp() {
+        orderService = new OrderService(
+                orderRepository,
+                shipmentRepository,
+                paymentRepository,
+                refundRepository,
+                notificationService,
+                productApiClient,
+                channelRepository,
+                orderPaymentFinalizer,
+                inventoryCompensationStore,
+                inventoryCompensator,
+                authApiClient,
+                claimRepository,
+                30L);
         order = new Order();
         org.springframework.test.util.ReflectionTestUtils.setField(order, "id", 1L);
         order.setTotalPrice(BigDecimal.valueOf(1000));
@@ -85,8 +104,6 @@ class OrderServiceTest {
         item.setQuantity(1);
         order.addItem(item);
         adminRequester = new Requester(null, null, null, true);
-        // 기본은 "결제 시도를 받을 수 있다". 가드에서 먼저 걸리는 테스트는 이 스텁을 쓰지 않는다.
-        org.mockito.Mockito.lenient().when(inventoryCompensationStore.beginPayment(1L)).thenReturn(true);
     }
 
     @Test
@@ -97,22 +114,37 @@ class OrderServiceTest {
 
         orderService.payOrder(1L, adminRequester);
 
-        InOrder inOrder = Mockito.inOrder(inventoryCompensationStore, productApiClient);
-        inOrder.verify(inventoryCompensationStore).beginPayment(1L);
+        InOrder inOrder = Mockito.inOrder(orderPaymentFinalizer, productApiClient);
+        inOrder.verify(orderPaymentFinalizer).beginPaymentIfOpen(eq(1L), any(LocalDateTime.class), eq(Duration.ofMinutes(30)));
         inOrder.verify(productApiClient).deductInventory(eq(1L), any());
     }
 
     @Test
     void payOrder_ShouldRejectWithoutDeducting_WhenRestoreIsInProgress() {
         given(orderRepository.findByIdWithItems(1L)).willReturn(Optional.of(order));
-        given(inventoryCompensationStore.beginPayment(1L)).willReturn(false);
+        doThrow(new UpstreamUnavailableException("order.inventoryUnavailable"))
+                .when(orderPaymentFinalizer).beginPaymentIfOpen(eq(1L), any(LocalDateTime.class), any(Duration.class));
 
         assertThatThrownBy(() -> orderService.payOrder(1L, adminRequester))
-                .isInstanceOf(OrderStateException.class)
+                .isInstanceOf(UpstreamUnavailableException.class)
                 .hasMessageContaining("order.inventoryUnavailable");
 
         verifyNoInteractions(productApiClient);
-        verifyNoInteractions(orderPaymentFinalizer);
+        verify(orderPaymentFinalizer, never()).markPaid(any());
+    }
+
+    @Test
+    void payOrder_ShouldRejectWithoutDeducting_WhenExpired() {
+        given(orderRepository.findByIdWithItems(1L)).willReturn(Optional.of(order));
+        doThrow(new OrderStateException("order.expired", "1"))
+                .when(orderPaymentFinalizer).beginPaymentIfOpen(eq(1L), any(LocalDateTime.class), any(Duration.class));
+
+        assertThatThrownBy(() -> orderService.payOrder(1L, adminRequester))
+                .isInstanceOf(OrderStateException.class)
+                .hasMessageContaining("order.expired");
+
+        verifyNoInteractions(productApiClient);
+        verify(orderPaymentFinalizer, never()).markPaid(any());
     }
 
     @Test
@@ -149,6 +181,8 @@ class OrderServiceTest {
     void payOrder_ShouldThrowException_WhenAlreadyPaid() {
         order.setStatus(OrderStatus.PAID);
         given(orderRepository.findByIdWithItems(1L)).willReturn(Optional.of(order));
+        doThrow(new OrderStateException("order.alreadyPaid", "1"))
+                .when(orderPaymentFinalizer).beginPaymentIfOpen(eq(1L), any(LocalDateTime.class), any(Duration.class));
 
         assertThatThrownBy(() -> orderService.payOrder(1L, adminRequester))
                 .isInstanceOf(OrderStateException.class)
@@ -156,7 +190,7 @@ class OrderServiceTest {
 
         // 초기 상태 가드에서 걸렸으므로 재고 차감 자체를 시도하지 않는다.
         verifyNoInteractions(productApiClient);
-        verifyNoInteractions(orderPaymentFinalizer);
+        verify(orderPaymentFinalizer, never()).markPaid(any());
     }
 
     @Test
@@ -165,6 +199,8 @@ class OrderServiceTest {
         // - 재고를 건드리지 않아야 아무 보상도 필요 없다.
         order.setStatus(OrderStatus.PAID);
         given(orderRepository.findByIdWithItems(1L)).willReturn(Optional.of(order));
+        doThrow(new OrderStateException("order.alreadyPaid", "1"))
+                .when(orderPaymentFinalizer).beginPaymentIfOpen(eq(1L), any(LocalDateTime.class), any(Duration.class));
 
         assertThatThrownBy(() -> orderService.payOrder(1L, adminRequester));
 
@@ -227,7 +263,7 @@ class OrderServiceTest {
                 .isInstanceOf(OrderStateException.class)
                 .hasMessageContaining("order.outOfStock");
 
-        verifyNoInteractions(orderPaymentFinalizer);
+        verify(orderPaymentFinalizer, never()).markPaid(any());
         verify(inventoryCompensator, never()).compensatePaymentNow(any());
         verifyNoInteractions(notificationService);
     }

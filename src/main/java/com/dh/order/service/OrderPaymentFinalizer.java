@@ -1,8 +1,10 @@
 package com.dh.order.service;
 
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.NoSuchElementException;
 
+import org.hibernate.Hibernate;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -53,9 +55,38 @@ public class OrderPaymentFinalizer {
      * @throws IllegalStateException 이미 CREATED가 아니거나(동시 결제 경합에서 진 경우), 결제 시도
      *         행이 열려 있지 않으면(복원이 시작됐거나 {@code beginPayment} 없이 불린 경우)
      */
+    /**
+     * 행 잠금 아래에서 주문이 아직 결제 가능한(미결제·미만료) 상태인지 확인하고 결제 시도 행(WATCHING)을 남긴다
+     * (order.api#34, #91).
+     *
+     * <p>만료 워커({@link OrderExpirationService#expireBatch})와 동일한 {@code orders} 행 잠금 순서로 직렬화하므로,
+     * 만료와 결제가 동시에 들어와도 한쪽만 이긴다.
+     *
+     * @throws NoSuchElementException 주문이 없을 때
+     * @throws OrderStateException 유효기간이 지났거나({@code order.expired}) 이미 결제/취소된 주문({@code order.alreadyPaid})일 때
+     * @throws UpstreamUnavailableException 재고 복원이 진행 중이어서 지금 결제를 받을 수 없을 때
+     */
+    @Transactional
+    public void beginPaymentIfOpen(Long orderId, LocalDateTime now, Duration ttl) {
+        Order order = orderRepository.findByIdForUpdate(orderId)
+                .orElseThrow(() -> new NoSuchElementException("order not found: " + orderId));
+        if ((order.getStatus() == OrderStatus.CANCELLED
+                && Order.CANCEL_REASON_PAYMENT_EXPIRED.equals(order.getCancelReason()))
+                || (order.getStatus() == OrderStatus.CREATED && order.isExpired(now, ttl))) {
+            throw new OrderStateException("order.expired", String.valueOf(orderId));
+        }
+        if (order.getStatus() != OrderStatus.CREATED) {
+            throw new OrderStateException("order.alreadyPaid", String.valueOf(orderId));
+        }
+        if (!inventoryCompensationStore.beginPayment(orderId)) {
+            throw new UpstreamUnavailableException("order.inventoryUnavailable");
+        }
+    }
+
     @Transactional
     public Order markPaid(Long orderId) {
-        Order order = orderRepository.findByIdWithItems(orderId)
+        // 만료 워커·beginPaymentIfOpen 과 동일한 행 잠금 순서를 유지한다(order.api#91).
+        Order order = orderRepository.findByIdForUpdate(orderId)
                 .orElseThrow(() -> new NoSuchElementException("order not found: " + orderId));
         if (order.getStatus() != OrderStatus.CREATED) {
             throw new IllegalStateException("order already committed by a concurrent request: " + orderId);
@@ -66,6 +97,8 @@ public class OrderPaymentFinalizer {
         order.setStatus(OrderStatus.PAID);
         order.setPaidAt(LocalDateTime.now());
         paymentRepository.save(new Payment(order, order.getTotalPrice(), "MOCK"));
+        // payOrder 는 NOT_SUPPORTED 로 돌며 커밋 직후 알림 발송·응답 조립에서 items 를 읽는다.
+        Hibernate.initialize(order.getItems());
         return order;
     }
 }
