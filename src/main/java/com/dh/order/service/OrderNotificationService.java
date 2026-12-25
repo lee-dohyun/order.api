@@ -36,8 +36,15 @@ public class OrderNotificationService {
 
     private static final Logger log = LoggerFactory.getLogger(OrderNotificationService.class);
 
-    /** 알림을 눌렀을 때 가는 곳. 주문 내역은 마이페이지에 있다(공통 헤더의 "주문조회"와 같은 주소). */
-    static final String ORDER_LINK = "https://customer.posselect.com/mypage";
+    /**
+     * 알림을 눌렀을 때 가는 주문 상세 딥링크(order.api#94).
+     *
+     * @since 2026-12-25
+     * @see <a href="https://github.com/lee-dohyun/order.api/issues/94">order.api#94</a>
+     */
+    static String orderLink(Long orderId) {
+        return "https://customer.posselect.com/mypage/orders/" + orderId;
+    }
 
     /** 비회원 주문 조회 화면(product.front, 로그인 없이 열린다 — gateway#323). 게스트 토큰이 곧 열쇠다. */
     static final String GUEST_ORDER_LINK = "https://product.posselect.com/guest-order?id=%d&token=%s";
@@ -102,26 +109,72 @@ public class OrderNotificationService {
     }
 
     /**
-     * 출고(운송장 등록) 안내 메일. 운송장 등록이 커밋된 <b>뒤에</b> 컨트롤러가 부른다 — 트랜잭션 안에서 SMTP 를
-     * 기다리지 않고, 메일이 실패해도 출고는 되돌리지 않는다. 실패는 {@code notification_failures} 에 남아 재시도된다.
+     * 출고(운송장 등록) 안내 통지(알림함 + 메일). 운송장 등록이 커밋된 <b>뒤에</b> 컨트롤러가 부른다 — 트랜잭션
+     * 안에서 원격 호출을 기다리지 않고, 실패해도 출고는 되돌리지 않는다. 실패는 {@code notification_failures} 에
+     * 남아 채널별로 따로 재시도된다.
+     *
+     * @since 2026-12-25
+     * @see <a href="https://github.com/lee-dohyun/order.api/issues/94">order.api#94</a>
      */
     public void notifyShipped(Long orderId, String carrier, String trackingNumber) {
-        attemptMail(orderId, NotificationKind.SHIPPED, new Params(carrier, trackingNumber, null, null, null));
+        Params params = new Params(carrier, trackingNumber, null, null, null);
+        attemptByOrderId(orderId, NotificationKind.SHIPPED_INBOX, params);
+        attemptByOrderId(orderId, NotificationKind.SHIPPED, params);
     }
 
-    /** 배송 완료 안내 메일. 배송완료 처리가 커밋된 뒤에 부른다 — 이유는 {@link #notifyShipped} 와 같다. */
+    /** 배송 완료 안내 통지(알림함 + 메일). 배송완료 처리가 커밋된 뒤에 부른다 — 이유는 {@link #notifyShipped} 와 같다. */
     public void notifyDelivered(Long orderId, String carrier, String trackingNumber) {
-        attemptMail(orderId, NotificationKind.DELIVERED, new Params(carrier, trackingNumber, null, null, null));
+        Params params = new Params(carrier, trackingNumber, null, null, null);
+        attemptByOrderId(orderId, NotificationKind.DELIVERED_INBOX, params);
+        attemptByOrderId(orderId, NotificationKind.DELIVERED, params);
     }
 
-    /** 환불 안내 메일(관리자 전액 환불). 환불이 커밋된 뒤에 부른다 — 이유는 {@link #notifyShipped} 와 같다. */
+    /** 환불 안내 통지(관리자 전액 환불, 알림함 + 메일). 환불이 커밋된 뒤에 부른다 — 이유는 {@link #notifyShipped} 와 같다. */
     public void notifyRefunded(Long orderId, BigDecimal amount, String reason) {
-        attemptMail(orderId, NotificationKind.REFUNDED, new Params(null, null, amount, reason, null));
+        Params params = new Params(null, null, amount, reason, null);
+        attemptByOrderId(orderId, NotificationKind.REFUNDED_INBOX, params);
+        attemptByOrderId(orderId, NotificationKind.REFUNDED, params);
     }
 
-    /** 환불 안내 메일(고객 클레임 취소·반품 완료). 사유를 주문 시점 고객 로케일로 번역해 넣는다. */
+    /** 환불 안내 통지(고객 클레임 취소·반품 완료, 알림함 + 메일). 사유를 주문 시점 고객 로케일로 번역해 넣는다. */
     public void notifyClaimRefunded(Long orderId, BigDecimal amount, ClaimReason reason) {
-        attemptMail(orderId, NotificationKind.REFUNDED, new Params(null, null, amount, null, reason));
+        Params params = new Params(null, null, amount, null, reason);
+        attemptByOrderId(orderId, NotificationKind.REFUNDED_INBOX, params);
+        attemptByOrderId(orderId, NotificationKind.REFUNDED, params);
+    }
+
+    /**
+     * 클레임 반려 인앱 알림. 반려 처리가 커밋된 뒤 트랜잭션 밖에서 호출한다.
+     *
+     * @author leedohyun
+     * @since 2026-12-25
+     * @see <a href="https://github.com/lee-dohyun/order.api/issues/94">order.api#94</a>
+     */
+    public void notifyClaimRejected(Long orderId, String reason) {
+        attemptByOrderId(orderId, NotificationKind.CLAIM_REJECTED, new Params(null, null, null, reason, null));
+    }
+
+    /**
+     * 교환 상품 출고 인앱 알림. 교환 운송장 등록이 커밋된 뒤 트랜잭션 밖에서 호출한다.
+     *
+     * @author leedohyun
+     * @since 2026-12-25
+     * @see <a href="https://github.com/lee-dohyun/order.api/issues/94">order.api#94</a>
+     */
+    public void notifyExchangeShipped(Long orderId, String carrier, String trackingNumber) {
+        attemptByOrderId(orderId, NotificationKind.EXCHANGE_SHIPPED,
+                new Params(carrier, trackingNumber, null, null, null));
+    }
+
+    /**
+     * 미결제 유효기간 만료 자동 취소 인앱 알림. 만료 트랜잭션이 커밋된 뒤 트랜잭션 밖에서 호출한다.
+     *
+     * @author leedohyun
+     * @since 2026-12-25
+     * @see <a href="https://github.com/lee-dohyun/order.api/issues/94">order.api#94</a>
+     */
+    public void notifyOrderExpired(Long orderId) {
+        attemptByOrderId(orderId, NotificationKind.ORDER_EXPIRED, Params.NONE);
     }
 
     /**
@@ -133,8 +186,8 @@ public class OrderNotificationService {
                 OrderNotificationService::orderLocale);
     }
 
-    private void attemptMail(Long orderId, NotificationKind kind, Params params) {
-        // 관리자 요청에서 불리므로 요청 로케일이 아니라 주문에 저장된 고객 로케일을 쓴다.
+    private void attemptByOrderId(Long orderId, NotificationKind kind, Params params) {
+        // 관리자·워커 요청에서 불리므로 요청 로케일이 아니라 주문에 저장된 고객 로케일을 쓴다.
         attempt(orderId, kind, params, () -> orderRepository.findByIdWithItems(orderId).orElse(null),
                 OrderNotificationService::orderLocale);
     }
@@ -177,29 +230,82 @@ public class OrderNotificationService {
 
     /** @return 받을 대상이 없어 보내지 않았으면 false */
     private boolean deliver(Order order, NotificationKind kind, Params params, Locale locale) {
+        String idText = String.valueOf(order.getId());
         return switch (kind) {
-            case PAID_INBOX -> sendInbox(order, locale);
+            case PAID_INBOX -> sendInbox(order, "ORDER_PAID",
+                    messages.get(locale, "notification.orderPaid.title"),
+                    // 주문번호는 문자열로 넘긴다 — 숫자로 넘기면 MessageFormat 이 자릿수 구분자를 붙인다.
+                    messages.get(locale, "notification.orderPaid.body", idText,
+                            MoneyFormatter.format(order.getTotalPrice(), baseCurrency, locale)),
+                    "order-paid:" + idText);
             case PAID -> sendMail(order, () -> buildPaidMail(order, locale));
+            case SHIPPED_INBOX -> sendInbox(order, "ORDER_SHIPPED",
+                    messages.get(locale, "notification.orderShipped.title"),
+                    messages.get(locale, "notification.orderShipped.body", idText,
+                            dashIfBlank(params.carrier()), dashIfBlank(params.trackingNumber())),
+                    "order-shipped:" + idText);
             case SHIPPED -> sendMail(order, () -> buildShippedMail(order, locale, params));
+            case DELIVERED_INBOX -> sendInbox(order, "ORDER_DELIVERED",
+                    messages.get(locale, "notification.orderDelivered.title"),
+                    messages.get(locale, "notification.orderDelivered.body", idText),
+                    "order-delivered:" + idText);
             case DELIVERED -> sendMail(order, () -> buildDeliveredMail(order, locale, params));
+            case REFUNDED_INBOX -> sendInbox(order, "ORDER_REFUNDED",
+                    messages.get(locale, "notification.orderRefunded.title"),
+                    messages.get(locale, "notification.orderRefunded.body", idText,
+                            MoneyFormatter.format(params.amount(), baseCurrency, locale)),
+                    refundDedupKey(order.getId(), params));
             case REFUNDED -> sendMail(order, () -> buildRefundMail(order, locale, params));
+            case CLAIM_REJECTED -> sendInbox(order, "CLAIM_REJECTED",
+                    messages.get(locale, "notification.claimRejected.title"),
+                    messages.get(locale, "notification.claimRejected.body", idText,
+                            dashIfBlank(params.reason())),
+                    claimRejectedDedupKey(order.getId(), params));
+            case EXCHANGE_SHIPPED -> sendInbox(order, "EXCHANGE_SHIPPED",
+                    messages.get(locale, "notification.exchangeShipped.title"),
+                    messages.get(locale, "notification.exchangeShipped.body", idText,
+                            dashIfBlank(params.carrier()), dashIfBlank(params.trackingNumber())),
+                    exchangeShippedDedupKey(order.getId(), params));
+            case ORDER_EXPIRED -> sendInbox(order, "ORDER_EXPIRED",
+                    messages.get(locale, "notification.orderExpired.title"),
+                    messages.get(locale, "notification.orderExpired.body", idText),
+                    "order-expired:" + idText);
         };
     }
 
-    // 게스트 주문(customerId 없음)은 알림함이 없다. dedupKey 는 주문당 하나 — 몇 번을 재시도해도 한 건만 남는다.
-    private boolean sendInbox(Order order, Locale locale) {
+    // 게스트 주문(customerId 없음)은 알림함이 없다. dedupKey 로 재시도해도 같은 알림은 한 건만 남는다.
+    private boolean sendInbox(Order order, String type, String title, String body, String dedupKey) {
         if (order.getCustomerId() == null || order.getCustomerId().isBlank()) {
             return false;
         }
         return authApiClient.sendNotification(new MemberNotification(
                 order.getCustomerId(),
-                "ORDER_PAID",
-                messages.get(locale, "notification.orderPaid.title"),
-                // 주문번호는 문자열로 넘긴다 — 숫자로 넘기면 MessageFormat 이 자릿수 구분자를 붙인다.
-                messages.get(locale, "notification.orderPaid.body", String.valueOf(order.getId()),
-                        MoneyFormatter.format(order.getTotalPrice(), baseCurrency, locale)),
-                ORDER_LINK,
-                "order-paid:" + order.getId()));
+                type,
+                title,
+                body,
+                orderLink(order.getId()),
+                dedupKey));
+    }
+
+    private static String refundDedupKey(Long orderId, Params params) {
+        if (params.amount() == null) {
+            return "order-refunded:" + orderId;
+        }
+        return "order-refunded:" + orderId + ":" + params.amount().stripTrailingZeros().toPlainString();
+    }
+
+    private static String claimRejectedDedupKey(Long orderId, Params params) {
+        if (params.reason() == null || params.reason().isBlank()) {
+            return "claim-rejected:" + orderId;
+        }
+        return "claim-rejected:" + orderId + ":" + Integer.toHexString(params.reason().trim().hashCode());
+    }
+
+    private static String exchangeShippedDedupKey(Long orderId, Params params) {
+        if (params.trackingNumber() == null || params.trackingNumber().isBlank()) {
+            return "exchange-shipped:" + orderId;
+        }
+        return "exchange-shipped:" + orderId + ":" + params.trackingNumber().trim();
     }
 
     private boolean sendMail(Order order, Supplier<Mail> content) {

@@ -66,6 +66,7 @@ class OrderCreationPricingTest {
 
         orderService = new OrderService(
                 orderRepository,
+                mock(com.dh.order.repository.OrderItemRepository.class),
                 mock(ShipmentRepository.class),
                 mock(PaymentRepository.class),
                 mock(RefundRepository.class),

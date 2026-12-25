@@ -94,7 +94,7 @@ class OrderNotificationServiceTest {
         assertThat(sent.dedupKey()).isEqualTo("order-paid:1234");
         assertThat(sent.title()).isEqualTo("결제가 완료되었습니다");
         assertThat(sent.body()).as("주문번호에 자릿수 구분자가 붙지 않는다").startsWith("주문 #1234 · ");
-        assertThat(sent.linkUrl()).startsWith("https://");
+        assertThat(sent.linkUrl()).isEqualTo("https://customer.posselect.com/mypage/orders/1234");
         verify(mailSender).send(any(SimpleMailMessage.class));
     }
 
@@ -264,6 +264,49 @@ class OrderNotificationServiceTest {
                 .when(failureStore).record(any(), any(), any(), any());
 
         assertThatCode(() -> service.notifyRefunded(9L, BigDecimal.ONE, null)).doesNotThrowAnyException();
+    }
+
+    @Test
+    @DisplayName("출고·배송완료·환불·클레임반려·교환출고·주문만료는 모두 주문 상세 딥링크와 type 으로 알림함에 등록된다 (order.api#94)")
+    void 전_생애주기_인앱_알림과_딥링크() {
+        orderWithItems(99L, "a@test");
+
+        service.notifyShipped(99L, "CJ대한통운", "111");
+        service.notifyDelivered(99L, "CJ대한통운", "111");
+        service.notifyRefunded(99L, new BigDecimal("12000"), "단순 변심");
+        service.notifyClaimRejected(99L, "사용 흔적");
+        service.notifyExchangeShipped(99L, "한진택배", "222");
+        service.notifyOrderExpired(99L);
+
+        ArgumentCaptor<MemberNotification> captor = ArgumentCaptor.forClass(MemberNotification.class);
+        verify(authApiClient, org.mockito.Mockito.times(6)).sendNotification(captor.capture());
+        List<MemberNotification> sent = captor.getAllValues();
+
+        assertThat(sent).extracting(MemberNotification::type).containsExactly(
+                "ORDER_SHIPPED", "ORDER_DELIVERED", "ORDER_REFUNDED",
+                "CLAIM_REJECTED", "EXCHANGE_SHIPPED", "ORDER_EXPIRED");
+        assertThat(sent).extracting(MemberNotification::linkUrl)
+                .allMatch("https://customer.posselect.com/mypage/orders/99"::equals);
+        assertThat(sent.get(0).dedupKey()).isEqualTo("order-shipped:99");
+        assertThat(sent.get(1).dedupKey()).isEqualTo("order-delivered:99");
+        assertThat(sent.get(2).dedupKey()).isEqualTo("order-refunded:99:12000");
+        assertThat(sent.get(3).body()).contains("99", "사용 흔적");
+        assertThat(sent.get(4).dedupKey()).isEqualTo("exchange-shipped:99:222");
+        assertThat(sent.get(5).dedupKey()).isEqualTo("order-expired:99");
+    }
+
+    @Test
+    @DisplayName("출고 알림함 실패는 SHIPPED_INBOX 로만 기록되고 출고 메일은 그대로 발송된다 (order.api#94)")
+    void 출고_알림함_실패는_독립_재시도() {
+        orderWithItems(9L, "a@test");
+        when(authApiClient.sendNotification(any())).thenThrow(new IllegalStateException("auth.api down"));
+
+        assertThatCode(() -> service.notifyShipped(9L, "CJ대한통운", "1")).doesNotThrowAnyException();
+
+        verify(mailSender).send(any(SimpleMailMessage.class));
+        verify(failureStore).record(eq(9L), eq(NotificationKind.SHIPPED_INBOX),
+                eq(new Params("CJ대한통운", "1", null, null, null)), contains("auth.api down"));
+        verify(failureStore, never()).record(any(), eq(NotificationKind.SHIPPED), any(), any());
     }
 
     @Test

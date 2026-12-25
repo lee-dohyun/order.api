@@ -19,6 +19,9 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
 import com.dh.order.domain.Order;
+import com.dh.order.domain.OrderStatus;
+import com.dh.order.dto.OrderDtos.OrderSummaryResponse;
+import com.dh.order.service.OrderService;
 
 /**
  * 내 주문 목록의 기간·페이징(gateway#321). 소유자 조건은 기존 {@code findMine} 과 같아야 한다 — 남의 주문이
@@ -36,6 +39,8 @@ class OrderMineQueryIntegrationTest {
 
     @Autowired
     private OrderRepository orderRepository;
+    @Autowired
+    private OrderService orderService;
     @Autowired
     private JdbcTemplate jdbcTemplate;
 
@@ -86,11 +91,70 @@ class OrderMineQueryIntegrationTest {
         assertThat(second).extracting(Order::getCreatedAt).containsExactly(BASE.minusDays(5), BASE.minusDays(10));
     }
 
+    @Test
+    @DisplayName("내 주문 목록은 상태·검색어(주문번호/상품명 대소문자 무시)로 거르고 배치 조회로 대표 상품명을 채운다 (order.api#94)")
+    void getMyOrdersFiltersAndPopulatesRepresentativeProductName() {
+        long multiItemOrderId = insertReturningId("me", null, "PAID", BASE.minusDays(2));
+        insertItem(multiItemOrderId, "Wireless Earbuds Pro");
+        insertItem(multiItemOrderId, "Charging Case");
+
+        long deliveredOrderId = insertReturningId("me", null, "DELIVERED", BASE.minusDays(1));
+        insertItem(deliveredOrderId, "Mechanical Keyboard");
+
+        long emptyItemOrderId = insertReturningId("me", null, "CANCELLED", BASE.minusDays(3));
+
+        // 타인 주문 — 동일한 상품명이어도 절대 노출되면 안 된다.
+        long otherOrderId = insertReturningId("other", null, "PAID", BASE.minusDays(2));
+        insertItem(otherOrderId, "Wireless Earbuds Pro");
+
+        // 필터 없음: 대표 상품명(첫 품목)과 품목 수, 빈 품목 주문의 null 검증
+        var all = orderService.getMyOrders("me", null, null, null, null, null, 0, 20);
+        assertThat(all).extracting(OrderSummaryResponse::id, OrderSummaryResponse::itemCount,
+                        OrderSummaryResponse::representativeProductName)
+                .contains(
+                        org.assertj.core.groups.Tuple.tuple(deliveredOrderId, 1, "Mechanical Keyboard"),
+                        org.assertj.core.groups.Tuple.tuple(multiItemOrderId, 2, "Wireless Earbuds Pro"),
+                        org.assertj.core.groups.Tuple.tuple(emptyItemOrderId, 0, null));
+        assertThat(all).noneMatch(o -> o.id().equals(otherOrderId));
+
+        // 상태 필터 (setUp 에서 만든 PAID 4건 + multiItemOrderId = 5건, DELIVERED·CANCELLED·타인 주문 제외)
+        var paidOnly = orderService.getMyOrders("me", null, null, null, OrderStatus.PAID, null, 0, 20);
+        assertThat(paidOnly)
+                .allMatch(o -> "PAID".equals(o.status()))
+                .extracting(OrderSummaryResponse::id)
+                .contains(multiItemOrderId)
+                .doesNotContain(deliveredOrderId, emptyItemOrderId, otherOrderId);
+
+        // 상품명 대소문자 무시 검색
+        var byName = orderService.getMyOrders("me", null, null, null, null, "earbuds", 0, 20);
+        assertThat(byName).extracting(OrderSummaryResponse::id).containsExactly(multiItemOrderId);
+
+        // 숫자 주문번호 검색 (본인 주문만)
+        var byId = orderService.getMyOrders("me", null, null, null, null, String.valueOf(deliveredOrderId), 0, 20);
+        assertThat(byId).extracting(OrderSummaryResponse::id).containsExactly(deliveredOrderId);
+
+        // 타인 주문번호 검색은 빈 결과
+        var byOtherId = orderService.getMyOrders("me", null, null, null, null, String.valueOf(otherOrderId), 0, 20);
+        assertThat(byOtherId).isEmpty();
+    }
+
     private void insert(String customerId, String email, LocalDateTime createdAt) {
-        jdbcTemplate.update(
+        insertReturningId(customerId, email, "PAID", createdAt);
+    }
+
+    private long insertReturningId(String customerId, String email, String status, LocalDateTime createdAt) {
+        return jdbcTemplate.queryForObject(
                 "INSERT INTO orders (status, total_price, created_at, channel_id, customer_id, customer_email, "
                         + "orderer_name, orderer_phone, shipping_address, recipient_name, recipient_phone) "
-                        + "VALUES ('PAID', 1000, ?, 1, ?, ?, '주문자', '01000000000', '주소', '수령인', '01000000000')",
-                createdAt, customerId, email);
+                        + "VALUES (?, 1000, ?, 1, ?, ?, '주문자', '01000000000', '주소', '수령인', '01000000000') "
+                        + "RETURNING id",
+                Long.class, status, createdAt, customerId, email);
+    }
+
+    private void insertItem(long orderId, String productName) {
+        jdbcTemplate.update(
+                "INSERT INTO order_items (order_id, product_id, variant_id, product_name, price, quantity, "
+                        + "seller_id, seller_name) VALUES (?, 10, 20, ?, 1000, 1, 1, '포스셀렉트')",
+                orderId, productName);
     }
 }

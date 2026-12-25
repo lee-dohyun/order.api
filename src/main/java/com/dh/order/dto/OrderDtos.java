@@ -155,14 +155,33 @@ public class OrderDtos {
             LocalDateTime refundedAt) {
     }
 
+    /**
+     * 내 주문 목록 요약 응답. {@code representativeProductName} 은 첫 품목명(품목이 없으면 null)이다.
+     *
+     * @since 2026-12-25
+     * @see <a href="https://github.com/lee-dohyun/order.api/issues/94">order.api#94</a>
+     */
     public record OrderSummaryResponse(
             Long id,
             String status,
             BigDecimal totalPrice,
             int itemCount,
+            String representativeProductName,
             LocalDateTime createdAt,
             LocalDateTime expiresAt,
             String cancelReason) {
+
+        /** 기존 7인자 생성자 호환(order.api#94). */
+        public OrderSummaryResponse(
+                Long id,
+                String status,
+                BigDecimal totalPrice,
+                int itemCount,
+                LocalDateTime createdAt,
+                LocalDateTime expiresAt,
+                String cancelReason) {
+            this(id, status, totalPrice, itemCount, null, createdAt, expiresAt, cancelReason);
+        }
     }
 
     public record OrderAdminSummaryResponse(

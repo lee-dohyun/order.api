@@ -60,10 +60,16 @@ public class ClaimService {
 
     /**
      * 고객 신청. 출고 전 취소는 그 자리에서 환불까지 끝나고, 반품은 관리자 승인을 기다린다. 같은 멱등 키의 재시도는
-     * 새 클레임을 만들지 않고 처음 것을 돌려준다(남의 주문 키면 404).
+     * 새 클레임을 만들지 않고 처음 것을 돌려주며, 키 조회 전 주문 소유자를 먼저 확인해 타인 주문 키 노출을 막는다.
+     *
+     * @author leedohyun
+     * @since 2026-12-25
+     * @see <a href="https://github.com/lee-dohyun/order.api/issues/94">order.api#94</a>
      */
     public ClaimResponse request(Long orderId, Requester requester, ClaimCreateRequest request, String idempotencyKey) {
         if (idempotencyKey != null) {
+            // 멱등 키로 기존 클레임을 재응답하기 전에 반드시 요청자의 주문 소유권을 검증한다(타인 응답 노출 차단).
+            loadOwned(orderId, requester);
             Optional<ClaimResponse> replay = replay(orderId, idempotencyKey);
             if (replay.isPresent()) {
                 return replay.get();
@@ -76,10 +82,11 @@ public class ClaimService {
         try {
             created = committer.create(orderId, requester, request, idempotencyKey, exchangeLabels);
         } catch (DataIntegrityViolationException e) {
-            // 같은 키의 동시 재시도가 유니크 인덱스(V12)에 진 경우.
+            // 같은 키의 동시 재시도가 유니크 인덱스(V12)에 진 경우에도 소유자 검증을 선행한다.
             if (idempotencyKey == null) {
                 throw e;
             }
+            loadOwned(orderId, requester);
             return replay(orderId, idempotencyKey).orElseThrow(() -> e);
         }
         if (request.type() == ClaimType.CANCEL && !created.completed()) {
@@ -103,10 +110,17 @@ public class ClaimService {
         return get(claimId);
     }
 
-    /** 교환 운송장 등록 → 교환 완료(gateway#320). */
+    /**
+     * 교환 운송장 등록 → 교환 완료(gateway#320). 커밋 이후 트랜잭션 밖에서 인앱 알림을 보낸다(order.api#94).
+     *
+     * @since 2026-12-25
+     * @see <a href="https://github.com/lee-dohyun/order.api/issues/94">order.api#94</a>
+     */
     public ClaimResponse shipExchange(Long claimId, String carrier, String trackingNumber) {
         committer.shipExchange(claimId, carrier, trackingNumber);
-        return get(claimId);
+        ClaimResponse response = get(claimId);
+        notificationService.notifyExchangeShipped(response.orderId(), carrier, trackingNumber);
+        return response;
     }
 
     /**
@@ -188,9 +202,17 @@ public class ClaimService {
         compensator.restoreClaimNow(claim.getId());
     }
 
+    /**
+     * 클레임 반려(gateway#320). 커밋 이후 트랜잭션 밖에서 인앱 알림을 보낸다(order.api#94).
+     *
+     * @since 2026-12-25
+     * @see <a href="https://github.com/lee-dohyun/order.api/issues/94">order.api#94</a>
+     */
     public ClaimResponse reject(Long claimId, String reason) {
         committer.reject(claimId, reason);
-        return get(claimId);
+        ClaimResponse response = get(claimId);
+        notificationService.notifyClaimRejected(response.orderId(), reason);
+        return response;
     }
 
     public List<ClaimResponse> listByStatus(ClaimStatus status) {

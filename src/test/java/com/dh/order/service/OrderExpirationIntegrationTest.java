@@ -2,7 +2,9 @@ package com.dh.order.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.reset;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
@@ -32,6 +34,7 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -95,7 +98,7 @@ class OrderExpirationIntegrationTest {
         jdbc.update("DELETE FROM order_items");
         jdbc.update("DELETE FROM orders");
         channel = channelRepository.findById(1L).orElseThrow();
-        reset(productApiClient);
+        reset(productApiClient, notificationService);
     }
 
     private Order saveGuestOrder(OrderStatus status, LocalDateTime expiresAt) {
@@ -159,12 +162,20 @@ class OrderExpirationIntegrationTest {
 
         Order notExpired = saveGuestOrder(OrderStatus.CREATED, now.plusMinutes(10));
         Order alreadyPaid = saveGuestOrder(OrderStatus.PAID, now.minusMinutes(5));
+        java.util.List<Boolean> txActiveDuringNotify = new java.util.ArrayList<>();
+        doAnswer(inv -> {
+            txActiveDuringNotify.add(TransactionSynchronizationManager.isActualTransactionActive());
+            return null;
+        }).when(notificationService).notifyOrderExpired(org.mockito.ArgumentMatchers.anyLong());
 
         int firstRun = expirationService.expireBatch(now, Duration.ofMinutes(30), 100);
         int secondRun = expirationService.expireBatch(now, Duration.ofMinutes(30), 100);
 
         assertThat(firstRun).isEqualTo(2);
         assertThat(secondRun).isZero();
+        verify(notificationService).notifyOrderExpired(expiredExplicit.getId());
+        verify(notificationService).notifyOrderExpired(expiredLegacyNull.getId());
+        assertThat(txActiveDuringNotify).containsExactly(false, false);
 
         Order reloadedExplicit = orderRepository.findById(expiredExplicit.getId()).orElseThrow();
         assertThat(reloadedExplicit.getStatus()).isEqualTo(OrderStatus.CANCELLED);

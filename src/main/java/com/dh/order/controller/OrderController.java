@@ -89,10 +89,7 @@ public class OrderController {
             @Valid @RequestBody OrderCreateRequest request,
             @RequestHeader(value = "Authorization", required = false) String authHeader,
             @RequestHeader(value = IDEMPOTENCY_KEY_HEADER, required = false) String idempotencyKey) {
-        if (idempotencyKey != null && !IDEMPOTENCY_KEY_FORMAT.matcher(idempotencyKey).matches()) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
-                    IDEMPOTENCY_KEY_HEADER + " 는 영문·숫자·'-'·'_' 16~64자여야 한다");
-        }
+        validateIdempotencyKey(idempotencyKey);
         Requester requester = extractRequester(authHeader, null);
         return ResponseEntity.status(HttpStatus.CREATED)
                 .body(orderService.createOrder(channelId, request, requester, idempotencyKey));
@@ -111,9 +108,12 @@ public class OrderController {
     // ------------------------------------------------------------------ 취소·반품 (gateway#320)
 
     /**
-     * 고객 상품별 취소·반품 신청. 소유자는 게이트웨이가 넣은 신원 또는 게스트 토큰으로 판정하고, 아니면 404 다.
+     * 고객 상품별 취소·반품 신청. 소유자는 토큰 신원 또는 게스트 토큰으로 판정하고, 아니면 404 다.
      * 출고 전 취소는 즉시 환불까지 끝나고(201 의 status=COMPLETED), 반품은 관리자 승인을 기다린다(REQUESTED).
-     * {@code Idempotency-Key} 가 같으면 처음 만든 신청을 돌려준다.
+     * {@code Idempotency-Key} 는 주문 생성과 동일한 형식으로 검증하며, 같으면 처음 만든 신청을 돌려준다.
+     *
+     * @since 2026-12-25
+     * @see <a href="https://github.com/lee-dohyun/order.api/issues/94">order.api#94</a>
      */
     @PostMapping("/{id}/claims")
     public ResponseEntity<com.dh.order.claim.ClaimDtos.ClaimResponse> createClaim(
@@ -122,6 +122,7 @@ public class OrderController {
             @RequestHeader(value = GUEST_TOKEN_HEADER, required = false) String guestToken,
             @RequestHeader(value = "Authorization", required = false) String authHeader,
             @RequestHeader(value = IDEMPOTENCY_KEY_HEADER, required = false) String idempotencyKey) {
+        validateIdempotencyKey(idempotencyKey);
         Requester requester = extractRequester(authHeader, guestToken);
         return ResponseEntity.status(HttpStatus.CREATED)
                 .body(claimService.request(id, requester, request, blankToNull(idempotencyKey)));
@@ -202,24 +203,39 @@ public class OrderController {
         return ResponseEntity.ok(response);
     }
 
+    private static void validateIdempotencyKey(String idempotencyKey) {
+        if (idempotencyKey != null && !IDEMPOTENCY_KEY_FORMAT.matcher(idempotencyKey).matches()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    IDEMPOTENCY_KEY_HEADER + " 는 영문·숫자·'-'·'_' 16~64자여야 한다");
+        }
+    }
+
     private static String blankToNull(String value) {
         return value == null || value.isBlank() ? null : value;
     }
 
-    // 로그인한 사용자 본인의 주문 목록.
+    /**
+     * 로그인한 사용자 본인의 주문 목록. 기간·상태·검색어(주문번호/상품명)·페이징은 모두 선택이다.
+     *
+     * @since 2026-12-25
+     * @see <a href="https://github.com/lee-dohyun/order.api/issues/94">order.api#94</a>
+     */
     @GetMapping("/mine")
     public ResponseEntity<List<OrderSummaryResponse>> getMine(
             @RequestHeader(value = "Authorization", required = false) String authHeader,
             // 기간(한국 날짜, 양 끝 포함)과 페이지(gateway#321). 전부 선택 — 없으면 예전처럼 전체 목록.
             @RequestParam(value = "from", required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
             @RequestParam(value = "to", required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
+            @RequestParam(value = "status", required = false) com.dh.order.domain.OrderStatus status,
+            @RequestParam(value = "q", required = false) String keyword,
             @RequestParam(value = "page", required = false) Integer page,
             @RequestParam(value = "size", required = false) Integer size) {
         Requester requester = extractRequester(authHeader, null);
         if (requester.userId() == null && requester.userEmail() == null) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
         }
-        return ResponseEntity.ok(orderService.getMyOrders(requester.userId(), requester.userEmail(), from, to, page, size));
+        return ResponseEntity.ok(orderService.getMyOrders(
+                requester.userId(), requester.userEmail(), from, to, status, keyword, page, size));
     }
 
     /**

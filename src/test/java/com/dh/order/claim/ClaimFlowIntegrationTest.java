@@ -204,6 +204,19 @@ class ClaimFlowIntegrationTest {
     }
 
     @Test
+    @DisplayName("남의 주문에 유효한 Idempotency-Key(피해자의 실제 키 포함)로 클레임 요청해도 404 (order.api#94)")
+    void othersOrderWithValidIdempotencyKeyIs404() {
+        order("PAID", null);
+        String victimKey = "victim-claim-key-0001";
+        claimService.request(orderId, ME, cancel(itemB), victimKey);
+
+        assertThatThrownBy(() -> claimService.request(
+                orderId, Requester.of("member-2", null, null, false), cancel(itemB), victimKey))
+                .isInstanceOf(NoSuchElementException.class);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM order_claims", Integer.class)).isEqualTo(1);
+    }
+
+    @Test
     @DisplayName("남의 주문은 404")
     void othersOrderIs404() {
         order("PAID", null);
@@ -280,6 +293,7 @@ class ClaimFlowIntegrationTest {
 
         assertThat(rejected.status()).isEqualTo("REJECTED");
         assertThat(claimed(itemB)).isZero();
+        verify(notificationService).notifyClaimRejected(eq(orderId), eq("사용 흔적이 있어 반품할 수 없습니다"));
         assertThatThrownBy(() -> claimService.approve(requested.id(), null))
                 .isInstanceOf(OrderStateException.class).hasMessage("order.claimAlreadyDecided");
     }
@@ -343,6 +357,7 @@ class ClaimFlowIntegrationTest {
         assertThat(shipped.status()).isEqualTo("COMPLETED");
         assertThat(shipped.exchangeTrackingNumber()).isEqualTo("999");
         assertThat(orderStatus()).isEqualTo("DELIVERED");
+        verify(notificationService).notifyExchangeShipped(eq(orderId), eq("CJ대한통운"), eq("999"));
     }
 
     @Test

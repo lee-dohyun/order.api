@@ -57,6 +57,9 @@ import com.dh.order.payment.Payment;
 import com.dh.order.payment.PaymentRepository;
 import com.dh.order.payment.Refund;
 import com.dh.order.payment.RefundRepository;
+import com.dh.order.repository.MyOrderSearch;
+import com.dh.order.repository.OrderItemRepository;
+import com.dh.order.repository.OrderItemRepository.OrderItemSummaryRow;
 import com.dh.order.repository.OrderRepository;
 import com.dh.order.repository.ShipmentRepository;
 
@@ -67,6 +70,7 @@ public class OrderService {
     private static final Logger log = LoggerFactory.getLogger(OrderService.class);
 
     private final OrderRepository orderRepository;
+    private final OrderItemRepository orderItemRepository;
     private final ShipmentRepository shipmentRepository;
     private final PaymentRepository paymentRepository;
     private final RefundRepository refundRepository;
@@ -82,6 +86,7 @@ public class OrderService {
 
     public OrderService(
             OrderRepository orderRepository,
+            OrderItemRepository orderItemRepository,
             ShipmentRepository shipmentRepository,
             PaymentRepository paymentRepository,
             RefundRepository refundRepository,
@@ -95,6 +100,7 @@ public class OrderService {
             com.dh.order.claim.OrderClaimRepository claimRepository,
             @Value("${app.order.unpaid-expiration-minutes:30}") long unpaidExpirationMinutes) {
         this.orderRepository = orderRepository;
+        this.orderItemRepository = orderItemRepository;
         this.shipmentRepository = shipmentRepository;
         this.paymentRepository = paymentRepository;
         this.refundRepository = refundRepository;
@@ -345,21 +351,64 @@ public class OrderService {
     }
 
     /**
-     * 내 주문 목록(gateway#321). {@code from}/{@code to} 는 고객이 고른 <b>한국 날짜</b>이고 양 끝을 포함한다.
-     * 주문 시각은 파드 시간대(UTC)로 저장되므로 날짜 경계를 KST 자정 → UTC 로 바꿔 비교한다 — 그대로 비교하면
-     * 하루 경계의 주문이 9시간만큼 다른 날로 들어간다. 둘 다 비면 전체, {@code page}/{@code size} 가 비면 전부다
-     * (이 파라미터가 생기기 전 호출자와 같은 결과).
+     * 내 주문 목록(gateway#321, order.api#94). {@code from}/{@code to} 는 고객이 고른 <b>한국 날짜</b>이고 양 끝을 포함한다.
+     * 주문 시각은 파드 시간대(UTC)로 저장되므로 날짜 경계를 KST 자정 → UTC 로 바꿔 비교한다.
      */
     public List<OrderSummaryResponse> getMyOrders(String customerId, String customerEmail,
             LocalDate from, LocalDate to, Integer page, Integer size) {
+        return getMyOrders(customerId, customerEmail, from, to, null, null, page, size);
+    }
+
+    /**
+     * 내 주문 목록(상태·검색어 필터 + {@code order_items} 배치 조회로 N+1 제거, order.api#94).
+     *
+     * @param status 주문 상태 필터(null 이면 전체)
+     * @param keyword 주문번호(숫자) 또는 품목 상품명 부분 일치(대소문자 무시, null/공백이면 전체)
+     * @author leedohyun
+     * @since 2026-12-25
+     * @see <a href="https://github.com/lee-dohyun/order.api/issues/94">order.api#94</a>
+     */
+    public List<OrderSummaryResponse> getMyOrders(String customerId, String customerEmail,
+            LocalDate from, LocalDate to, OrderStatus status, String keyword, Integer page, Integer size) {
         LocalDateTime start = from == null ? LocalDateTime.of(1970, 1, 1, 0, 0) : startOfKstDayInUtc(from);
         LocalDateTime end = to == null ? LocalDateTime.of(9999, 1, 1, 0, 0) : startOfKstDayInUtc(to.plusDays(1));
+        var sort = org.springframework.data.domain.Sort.by(
+                org.springframework.data.domain.Sort.Order.desc("createdAt"),
+                org.springframework.data.domain.Sort.Order.desc("id"));
         Pageable pageable = page == null || size == null
-                ? Pageable.unpaged()
-                : PageRequest.of(Math.max(page, 0), Math.min(Math.max(size, 1), MAX_MY_ORDERS_PAGE_SIZE));
-        return orderRepository.findMineBetween(customerId, customerEmail, start, end, pageable).stream()
-                .map(o -> new OrderSummaryResponse(o.getId(), o.getStatus().name(), o.getTotalPrice(),
-                        o.getItems().size(), o.getCreatedAt(), o.getExpiresAt(), o.getCancelReason()))
+                ? Pageable.unpaged(sort)
+                : PageRequest.of(Math.max(page, 0), Math.min(Math.max(size, 1), MAX_MY_ORDERS_PAGE_SIZE), sort);
+
+        List<Order> orders;
+        boolean hasFilter = status != null || (keyword != null && !keyword.isBlank());
+        if (hasFilter) {
+            var search = new MyOrderSearch(customerId, customerEmail, start, end, status, keyword);
+            orders = orderRepository.findAll(search.toSpecification(), pageable).getContent();
+        } else {
+            orders = orderRepository.findMineBetween(customerId, customerEmail, start, end, pageable);
+        }
+        if (orders.isEmpty()) {
+            return List.of();
+        }
+
+        List<Long> orderIds = orders.stream().map(Order::getId).toList();
+        Map<Long, Integer> itemCounts = new HashMap<>();
+        Map<Long, String> representativeNames = new HashMap<>();
+        // 반환할 페이지의 주문 품목을 단일 배치 쿼리로 읽어 lazy 1+N 조회를 없앤다.
+        for (OrderItemSummaryRow row : orderItemRepository.findSummariesByOrderIdIn(orderIds)) {
+            itemCounts.merge(row.getOrderId(), 1, Integer::sum);
+            representativeNames.putIfAbsent(row.getOrderId(), row.getProductName());
+        }
+        return orders.stream()
+                .map(o -> new OrderSummaryResponse(
+                        o.getId(),
+                        o.getStatus().name(),
+                        o.getTotalPrice(),
+                        itemCounts.getOrDefault(o.getId(), 0),
+                        representativeNames.get(o.getId()),
+                        o.getCreatedAt(),
+                        o.getExpiresAt(),
+                        o.getCancelReason()))
                 .toList();
     }
 

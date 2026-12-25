@@ -336,6 +336,21 @@ class NotificationRetryIntegrationTest {
     }
 
     @Test
+    @DisplayName("신규 인앱 알림 종류(ORDER_EXPIRED 등)도 실패 기록 후 재시도하면 RESOLVED 로 닫힌다 (order.api#94)")
+    void retriesNewInboxKinds() {
+        given(authApiClient.sendNotification(any())).willThrow(new IllegalStateException("auth.api down"));
+        notificationService.notifyOrderExpired(order.getId());
+        assertThat(row()).containsEntry("kind", "ORDER_EXPIRED").containsEntry("status", "PENDING");
+
+        org.mockito.BDDMockito.willReturn(true).given(authApiClient).sendNotification(any());
+        makeDue();
+        worker.sweep();
+
+        verify(authApiClient, times(2)).sendNotification(any());
+        assertThat(row()).containsEntry("status", "RESOLVED").containsEntry("attempts", 1);
+    }
+
+    @Test
     @DisplayName("결제 완료는 실패한 쪽(알림함)만 재시도한다 — 이미 나간 메일은 다시 보내지 않는다")
     void retriesOnlyFailedChannelOfPaid() {
         given(authApiClient.sendNotification(any())).willThrow(new IllegalStateException("auth.api down"));

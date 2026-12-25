@@ -48,6 +48,8 @@ class OrderServiceTest {
     @Mock
     private OrderRepository orderRepository;
     @Mock
+    private com.dh.order.repository.OrderItemRepository orderItemRepository;
+    @Mock
     private ShipmentRepository shipmentRepository;
     @Mock
     private PaymentRepository paymentRepository;
@@ -81,6 +83,7 @@ class OrderServiceTest {
     void setUp() {
         orderService = new OrderService(
                 orderRepository,
+                orderItemRepository,
                 shipmentRepository,
                 paymentRepository,
                 refundRepository,
@@ -372,33 +375,54 @@ class OrderServiceTest {
     @Test
     void getMyOrders_ShouldConvertKstDatesToUtcHalfOpenRange() {
         given(orderRepository.findMineBetween(eq("member-1"), eq(null), any(), any(), any())).willReturn(java.util.List.of());
+        var expectedSort = org.springframework.data.domain.Sort.by(
+                org.springframework.data.domain.Sort.Order.desc("createdAt"),
+                org.springframework.data.domain.Sort.Order.desc("id"));
 
         orderService.getMyOrders("member-1", null,
                 java.time.LocalDate.of(2026, 10, 1), java.time.LocalDate.of(2026, 10, 31), 0, 20);
 
         verify(orderRepository).findMineBetween("member-1", null,
                 java.time.LocalDateTime.of(2026, 9, 30, 15, 0), java.time.LocalDateTime.of(2026, 10, 31, 15, 0),
-                org.springframework.data.domain.PageRequest.of(0, 20));
+                org.springframework.data.domain.PageRequest.of(0, 20, expectedSort));
     }
 
     @Test
     void getMyOrders_ShouldReturnEverything_WhenNoFilterIsGiven() {
         given(orderRepository.findMineBetween(any(), any(), any(), any(), any())).willReturn(java.util.List.of(order));
+        var row1 = org.mockito.Mockito.mock(com.dh.order.repository.OrderItemRepository.OrderItemSummaryRow.class);
+        given(row1.getOrderId()).willReturn(1L);
+        given(row1.getProductName()).willReturn("대표 상품");
+        var row2 = org.mockito.Mockito.mock(com.dh.order.repository.OrderItemRepository.OrderItemSummaryRow.class);
+        given(row2.getOrderId()).willReturn(1L);
+        given(row2.getProductName()).willReturn("두 번째 상품");
+        given(orderItemRepository.findSummariesByOrderIdIn(java.util.List.of(1L)))
+                .willReturn(java.util.List.of(row1, row2));
+        var expectedSort = org.springframework.data.domain.Sort.by(
+                org.springframework.data.domain.Sort.Order.desc("createdAt"),
+                org.springframework.data.domain.Sort.Order.desc("id"));
 
-        assertThat(orderService.getMyOrders("member-1", null, null, null, null, null)).hasSize(1);
+        var result = orderService.getMyOrders("member-1", null, null, null, null, null);
+        assertThat(result).hasSize(1);
+        assertThat(result.get(0).itemCount()).isEqualTo(2);
+        assertThat(result.get(0).representativeProductName()).isEqualTo("대표 상품");
 
         verify(orderRepository).findMineBetween(eq("member-1"), eq(null), any(), any(),
-                eq(org.springframework.data.domain.Pageable.unpaged()));
+                eq(org.springframework.data.domain.Pageable.unpaged(expectedSort)));
+        verify(orderItemRepository).findSummariesByOrderIdIn(java.util.List.of(1L));
     }
 
     @Test
     void getMyOrders_ShouldCapPageSize() {
         given(orderRepository.findMineBetween(any(), any(), any(), any(), any())).willReturn(java.util.List.of());
+        var expectedSort = org.springframework.data.domain.Sort.by(
+                org.springframework.data.domain.Sort.Order.desc("createdAt"),
+                org.springframework.data.domain.Sort.Order.desc("id"));
 
         orderService.getMyOrders("member-1", null, null, null, 0, 10_000);
 
         verify(orderRepository).findMineBetween(eq("member-1"), eq(null), any(), any(),
-                eq(org.springframework.data.domain.PageRequest.of(0, 100)));
+                eq(org.springframework.data.domain.PageRequest.of(0, 100, expectedSort)));
     }
 
     // ------------------------------------------------------------------ 비회원 주문 조회 (gateway#323)

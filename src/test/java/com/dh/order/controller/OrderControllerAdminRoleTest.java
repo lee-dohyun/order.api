@@ -1,8 +1,15 @@
 package com.dh.order.controller;
 
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import org.springframework.http.MediaType;
 
 import java.util.List;
 import java.util.Set;
@@ -113,5 +120,45 @@ class OrderControllerAdminRoleTest {
     void missingTokenIsRejected() throws Exception {
         mockMvc.perform(get("/api/orders"))
                 .andExpect(status().isForbidden());
+    }
+
+    @Test
+    @DisplayName("클레임 생성 시 Idempotency-Key 형식이 잘못되면 400을 반환하고 서비스를 호출하지 않는다 (order.api#94)")
+    void createClaimRejectsInvalidIdempotencyKey() throws Exception {
+        String body = """
+                {"type":"CANCEL","items":[{"orderItemId":1,"quantity":1}]}
+                """;
+        for (String badKey : List.of("short-key", "   ", "invalid key with spaces!", "a".repeat(65))) {
+            mockMvc.perform(post("/api/orders/10/claims")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .header("Idempotency-Key", badKey)
+                            .content(body))
+                    .andExpect(status().isBadRequest());
+        }
+        verifyNoInteractions(claimService);
+    }
+
+    @Test
+    @DisplayName("내 주문 목록은 status, q 쿼리 파라미터를 서비스로 전달한다 (order.api#94)")
+    void getMineForwardsStatusAndKeyword() throws Exception {
+        var claims = new com.nimbusds.jwt.JWTClaimsSet.Builder()
+                .subject("customer-sub-1")
+                .claim("email", "c@example.com")
+                .build();
+        given(customerJwtVerifier.verify("cust-token")).willReturn(claims);
+        given(orderService.getMyOrders(eq("customer-sub-1"), eq("c@example.com"),
+                eq(null), eq(null), eq(com.dh.order.domain.OrderStatus.PAID), eq("이어폰"), eq(0), eq(10)))
+                .willReturn(List.of());
+
+        mockMvc.perform(get("/api/orders/mine")
+                        .header("Authorization", "Bearer cust-token")
+                        .param("status", "PAID")
+                        .param("q", "이어폰")
+                        .param("page", "0")
+                        .param("size", "10"))
+                .andExpect(status().isOk());
+
+        verify(orderService).getMyOrders("customer-sub-1", "c@example.com",
+                null, null, com.dh.order.domain.OrderStatus.PAID, "이어폰", 0, 10);
     }
 }

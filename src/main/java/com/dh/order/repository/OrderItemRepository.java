@@ -1,6 +1,7 @@
 package com.dh.order.repository;
 
 import java.time.LocalDateTime;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
@@ -61,6 +62,29 @@ public interface OrderItemRepository extends JpaRepository<OrderItem, Long> {
             order by sum(i.quantity - i.claimedQuantity) desc, i.productId desc
             """)
     List<ProductSalesRow> findTopSelling(@Param("since") LocalDateTime since, Pageable pageable);
+
+    /**
+     * 여러 주문의 품목 요약(품목 수 + 첫 품목명)을 단건 배치 쿼리로 조회한다 — 내 주문 목록의 N+1 제거(order.api#94).
+     * {@code id ASC} 로 정렬해 주문별 첫 행의 {@code productName} 이 대표 상품명이 된다.
+     *
+     * @author leedohyun
+     * @since 2026-12-25
+     * @see <a href="https://github.com/lee-dohyun/order.api/issues/94">order.api#94</a>
+     */
+    @Query("""
+            select i.order.id as orderId,
+                   i.productName as productName
+            from OrderItem i
+            where i.order.id in :orderIds
+            order by i.order.id asc, i.id asc
+            """)
+    List<OrderItemSummaryRow> findSummariesByOrderIdIn(@Param("orderIds") Collection<Long> orderIds);
+
+    interface OrderItemSummaryRow {
+        Long getOrderId();
+
+        String getProductName();
+    }
 
     interface ProductSalesRow {
         Long getProductId();
