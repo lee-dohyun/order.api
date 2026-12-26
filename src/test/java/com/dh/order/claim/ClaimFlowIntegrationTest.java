@@ -482,4 +482,31 @@ class ClaimFlowIntegrationTest {
                 .isEqualByComparingTo(refundedTotal());
         assertThat(refundedTotal()).isEqualByComparingTo("49000");
     }
+
+    @Test
+    @DisplayName("환불·취소된 주문은 배송완료로 되돌릴 수 없다 (#92)")
+    void closedOrderCannotBecomeDelivered() {
+        order("SHIPPED", null);
+        orderService.refundOrder(orderId, new RefundRequest("배송 중 환불"));
+        assertThatThrownBy(() -> orderService.markDelivered(orderId)).isInstanceOf(IllegalStateException.class);
+        assertThat(orderStatus()).isEqualTo("REFUNDED");
+
+        jdbc.update("UPDATE orders SET status = 'CANCELLED' WHERE id = ?", orderId);
+        assertThatThrownBy(() -> orderService.markDelivered(orderId)).isInstanceOf(IllegalStateException.class);
+        assertThat(orderStatus()).isEqualTo("CANCELLED");
+        assertThat(jdbc.queryForObject("SELECT status FROM shipments WHERE order_id = ?", String.class, orderId))
+                .isEqualTo("SHIPPED");
+    }
+
+    @Test
+    @DisplayName("이미 전액 환불한 결제는 주문 상태가 어긋나 있어도 결제 금액을 넘겨 환불하지 않는다 (#92)")
+    void refundTotalNeverExceedsPayment() {
+        order("SHIPPED", null);
+        orderService.refundOrder(orderId, new RefundRequest("첫 환불"));
+        jdbc.update("UPDATE orders SET status = 'DELIVERED' WHERE id = ?", orderId);
+
+        orderService.refundOrder(orderId, new RefundRequest("두 번째 환불"));
+
+        assertThat(refundedTotal()).isEqualByComparingTo("49000");
+    }
 }
