@@ -299,6 +299,7 @@ class OrderServiceTest {
         order.setStatus(OrderStatus.SHIPPED);
         Shipment shipment = new Shipment(order, "FedEx", "123");
         org.springframework.test.util.ReflectionTestUtils.setField(shipment, "status", ShipmentStatus.SHIPPED);
+        given(orderRepository.findByIdForUpdate(1L)).willReturn(Optional.of(order));
         given(shipmentRepository.findByOrderId(1L)).willReturn(Optional.of(shipment));
 
         ShipmentResponse response = orderService.markDelivered(1L);

@@ -575,10 +575,10 @@ public class OrderService {
         Payment payment = paymentRepository.findByOrderId(orderId)
                 .orElseThrow(() -> new NoSuchElementException("payment not found for order: " + orderId));
 
-        // 상품별 취소·반품으로 이미 돌려준 금액은 빼고 남은 결제 금액만 환불한다(gateway#320).
-        BigDecimal alreadyRefunded = claimRepository.findByOrderIdWithItems(orderId).stream()
-                .map(com.dh.order.claim.OrderClaim::getRefundAmount)
-                .filter(java.util.Objects::nonNull)
+        // 이미 돌려준 금액은 빼고 남은 결제 금액만 환불한다. 상품별 취소·반품(gateway#320)도 전체 환불도 모두
+        // refunds 에 남으므로 이 합계로 센다 - 신청 금액만 보면 앞선 전체 환불을 놓쳐 두 번 환불한다(#92).
+        BigDecimal alreadyRefunded = refundRepository.findByPaymentOrderId(orderId).stream()
+                .map(Refund::getAmount)
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
         Refund refund = new Refund(payment, payment.getAmount().subtract(alreadyRefunded).max(BigDecimal.ZERO),
                 request.reason());
@@ -609,16 +609,22 @@ public class OrderService {
         return toShipmentResponse(shipment);
     }
 
-    /** admin이 배송 완료 처리 - SHIPPED 상태만 가능. */
+    /**
+     * admin이 배송 완료 처리 - 주문과 운송장이 모두 SHIPPED 일 때만 가능. 배송 중 환불하면 주문만 REFUNDED 가 되고
+     * 운송장은 SHIPPED 로 남으므로, 주문 상태를 안 보면 환불한 주문이 DELIVERED 로 되돌아간다(#92).
+     */
     @Transactional
     public ShipmentResponse markDelivered(Long orderId) {
+        // 환불과 동시에 들어와도 한쪽이 끝난 뒤의 상태를 보도록 같은 주문 행 잠금을 잡는다.
+        Order order = orderRepository.findByIdForUpdate(orderId)
+                .orElseThrow(() -> new NoSuchElementException("order not found: " + orderId));
         Shipment shipment = shipmentRepository.findByOrderId(orderId)
                 .orElseThrow(() -> new NoSuchElementException("shipment not found for order: " + orderId));
-        if (shipment.getStatus() != ShipmentStatus.SHIPPED) {
+        if (order.getStatus() != OrderStatus.SHIPPED || shipment.getStatus() != ShipmentStatus.SHIPPED) {
             throw new IllegalStateException("배송중 상태의 주문만 배송완료로 처리할 수 있습니다: " + orderId);
         }
         shipment.markDelivered();
-        shipment.getOrder().setStatus(OrderStatus.DELIVERED);
+        order.setStatus(OrderStatus.DELIVERED);
         return toShipmentResponse(shipment);
     }
 
