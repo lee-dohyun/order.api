@@ -1,0 +1,27 @@
+# 열린 PR 의 Flyway 번호가 main 이나 다른 열린 PR 과 겹치면 그 PR 에 "Flyway version" 상태로 표시한다 (gateway#477).
+#
+# PR 검사는 main 이 움직여도 다시 돌지 않는다. 그래서 같은 번호를 쓴 두 PR 이 둘 다 초록인 채로 병합되고,
+# 그 뒤 main 빌드가 깨진다(product.api#63, 2026-09-12). 이 워크플로는 main 이나 PR 이 바뀔 때마다 열린 PR 을 모두 다시 본다.
+# 표시만 하고 병합을 막지는 않는다. PR 없이 main 에 직접 올리는 마이그레이션은 push 때
+# scripts/verify.d/check-flyway-version.sh 가 본다.
+name: Flyway version
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, reopened, synchronize, edited, closed]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: write # 충돌 코멘트
+  statuses: write
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: lee-dohyun/flyway-pr-guard@v0.1.1
+        with:
+          comment: true
