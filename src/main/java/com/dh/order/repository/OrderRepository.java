@@ -43,10 +43,23 @@ public interface OrderRepository extends JpaRepository<Order, Long>, JpaSpecific
     Optional<Order> findByIdWithItems(@Param("id") Long id);
 
     /**
-     * 멱등 키로 이미 만들어진 주문을 찾는다(gateway#306). createOrder 는 트랜잭션 밖(NOT_SUPPORTED)에서
-     * 응답을 조립하므로 {@link #findByIdWithItems} 와 같은 이유로 items 를 미리 초기화한다.
+     * 멱등 키로 유효한(만료 취소되지 않은) 주문을 찾는다(gateway#306, order.api#93).
+     * {@code CANCELLED / PAYMENT_EXPIRED} 주문은 부분 유니크 인덱스({@code uq_orders_idempotency_key}, V22)와
+     * 같은 NULL 안전 조건으로 제외해, 만료 후 같은 키로 다시 주문하면 새 주문을 만들 수 있게 한다.
+     * createOrder 는 트랜잭션 밖(NOT_SUPPORTED)에서 응답을 조립하므로 {@link #findByIdWithItems} 와 같은 이유로
+     * items 를 미리 초기화한다.
+     *
+     * @author leedohyun
+     * @since 2026-12-27
+     * @see <a href="https://github.com/lee-dohyun/order.api/issues/93">order.api#93</a>
      */
-    @Query("select distinct o from Order o left join fetch o.items where o.idempotencyKey = :key")
+    @Query("""
+            select distinct o from Order o left join fetch o.items
+            where o.idempotencyKey = :key
+              and (o.status <> com.dh.order.domain.OrderStatus.CANCELLED
+                or o.cancelReason is null
+                or o.cancelReason <> 'PAYMENT_EXPIRED')
+            """)
     Optional<Order> findByIdempotencyKeyWithItems(@Param("key") String key);
 
     /**

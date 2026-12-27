@@ -74,6 +74,9 @@ class OrderServiceTest {
     @Mock
     private com.dh.order.claim.OrderClaimRepository claimRepository;
 
+    @Mock
+    private OrderExpirationService orderExpirationService;
+
     private OrderService orderService;
 
     private Order order;
@@ -95,6 +98,7 @@ class OrderServiceTest {
                 inventoryCompensator,
                 authApiClient,
                 claimRepository,
+                orderExpirationService,
                 30L);
         order = new Order();
         org.springframework.test.util.ReflectionTestUtils.setField(order, "id", 1L);

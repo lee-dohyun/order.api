@@ -4,11 +4,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.BDDMockito.given;
+import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 import java.math.BigDecimal;
+import java.sql.Timestamp;
 import java.time.Duration;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -25,6 +28,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.testcontainers.containers.PostgreSQLContainer;
@@ -63,6 +67,10 @@ class OrderIdempotencyIntegrationTest {
     @Autowired
     private OrderService orderService;
     @Autowired
+    private OrderExpirationService expirationService;
+    @Autowired
+    private InventoryCompensationStore inventoryCompensationStore;
+    @Autowired
     private JdbcTemplate jdbc;
 
     private static final Long SKU = 42L;
@@ -72,8 +80,16 @@ class OrderIdempotencyIntegrationTest {
 
     @BeforeEach
     void setUp() {
+        jdbc.update("DELETE FROM notification_failures");
+        jdbc.update("DELETE FROM inventory_compensations");
+        jdbc.update("DELETE FROM refunds");
+        jdbc.update("DELETE FROM payments");
+        jdbc.update("DELETE FROM order_claim_items");
+        jdbc.update("DELETE FROM order_claims");
+        jdbc.update("DELETE FROM shipments");
         jdbc.update("DELETE FROM order_items");
         jdbc.update("DELETE FROM orders");
+        reset(productApiClient, authApiClient, notificationService);
         given(productApiClient.resolveOffers(anyList())).willReturn(Map.of());
         given(productApiClient.quoteShipping(anyList())).willReturn(new ProductApiClient.ShippingQuote(java.math.BigDecimal.ZERO, java.math.BigDecimal.ZERO));
         given(productApiClient.resolveFeaturedOffersByVariant(anyList())).willReturn(Map.of(SKU, 오퍼()));
@@ -183,5 +199,153 @@ class OrderIdempotencyIntegrationTest {
         }
         assertThat(주문_수()).isEqualTo(1);
         verify(productApiClient, times(2)).resolveFeaturedOffersByVariant(anyList());
+    }
+
+    @Test
+    @DisplayName("PAYMENT_EXPIRED 로 만료 취소된 주문과 같은 키·같은 내용으로 재주문하면 새 CREATED 주문이 생기고 결제할 수 있다")
+    void afterPaymentExpired_SameKeyCreatesNewOrderAndCanBePaid() {
+        OrderResponse expiredOrder = orderService.createOrder(1L, 주문요청(2), 회원(), KEY);
+        jdbc.update("UPDATE orders SET expires_at = ? WHERE id = ?",
+                Timestamp.valueOf(LocalDateTime.now().minusMinutes(5)), expiredOrder.id());
+        assertThat(expirationService.expireBatch(LocalDateTime.now(), Duration.ofMinutes(30), 100)).isEqualTo(1);
+
+        OrderResponse retried = orderService.createOrder(1L, 주문요청(2), 회원(), KEY);
+
+        assertThat(retried.id()).isNotEqualTo(expiredOrder.id());
+        assertThat(retried.status()).isEqualTo("CREATED");
+        assertThat(주문_수()).isEqualTo(2);
+        assertThat(jdbc.queryForObject("SELECT status FROM orders WHERE id = ?", String.class, expiredOrder.id()))
+                .isEqualTo("CANCELLED");
+        assertThat(jdbc.queryForObject("SELECT cancel_reason FROM orders WHERE id = ?", String.class, expiredOrder.id()))
+                .isEqualTo("PAYMENT_EXPIRED");
+
+        OrderResponse paid = orderService.payOrder(retried.id(), 회원());
+        assertThat(paid.status()).isEqualTo("PAID");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM payments WHERE order_id = ?", Integer.class, retried.id()))
+                .isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("워커 실행 전 expires_at 이 지난 CREATED 주문에 같은 키로 재주문하면 기존 주문을 만료 취소하고 새 주문을 만든다")
+    void overdueCreatedOrder_SameKeyClosesOldAndCreatesNewOrder() {
+        OrderResponse first = orderService.createOrder(1L, 주문요청(1), 회원(), KEY);
+        jdbc.update("UPDATE orders SET expires_at = ? WHERE id = ?",
+                Timestamp.valueOf(LocalDateTime.now().minusSeconds(5)), first.id());
+
+        OrderResponse second = orderService.createOrder(1L, 주문요청(1), 회원(), KEY);
+
+        assertThat(second.id()).isNotEqualTo(first.id());
+        assertThat(second.status()).isEqualTo("CREATED");
+        assertThat(주문_수()).isEqualTo(2);
+        assertThat(jdbc.queryForObject("SELECT status FROM orders WHERE id = ?", String.class, first.id()))
+                .isEqualTo("CANCELLED");
+        assertThat(jdbc.queryForObject("SELECT cancel_reason FROM orders WHERE id = ?", String.class, first.id()))
+                .isEqualTo("PAYMENT_EXPIRED");
+        verify(notificationService).notifyOrderExpired(first.id());
+    }
+
+    @Test
+    @DisplayName("cancel_reason IS NULL 인 일반 취소 주문은 부분 유니크 인덱스와 재조회에 계속 포함된다(NULL 안전성)")
+    void cancelledWithNullReason_StillEnforcedByUniqueIndexAndReplay() {
+        OrderResponse first = orderService.createOrder(1L, 주문요청(1), 회원(), KEY);
+        jdbc.update("UPDATE orders SET status = 'CANCELLED', cancel_reason = NULL WHERE id = ?", first.id());
+
+        // 애플리케이션 재조회 경로: 기존 취소 주문을 돌려주고 새 주문을 만들지 않는다.
+        OrderResponse second = orderService.createOrder(1L, 주문요청(1), 회원(), KEY);
+        assertThat(second.id()).isEqualTo(first.id());
+        assertThat(second.status()).isEqualTo("CANCELLED");
+        assertThat(주문_수()).isEqualTo(1);
+
+        // DB 부분 유니크 인덱스 직접 검증: IS DISTINCT FROM 으로 NULL 을 안전하게 포함한다.
+        assertThatThrownBy(() -> jdbc.update("""
+                INSERT INTO orders (channel_id, customer_id, orderer_name, orderer_phone, shipping_address,
+                    total_price, discount_amount, shipping_fee, returned_item_amount, customer_locale,
+                    status, created_at, idempotency_key, idempotency_request_hash)
+                VALUES (1, ?, '홍길동', '010-1234-5678', '서울시 강남구 테헤란로 1',
+                    10000, 0, 0, 0, 'ko', 'CREATED', now(), ?, 'other-hash')
+                """, 회원_SUB, KEY))
+                .isInstanceOf(DuplicateKeyException.class);
+    }
+
+    @Test
+    @DisplayName("유효기간이 지난 CREATED 주문이어도 요청자나 본문이 다르면 거부하고 기존 주문을 만료시키지 않는다")
+    void overdueCreatedOrder_WithDifferentBodyOrRequester_DoesNotExpireExistingOrder() {
+        OrderResponse first = orderService.createOrder(1L, 주문요청(1), 회원(), KEY);
+        jdbc.update("UPDATE orders SET expires_at = ? WHERE id = ?",
+                Timestamp.valueOf(LocalDateTime.now().minusMinutes(5)), first.id());
+
+        assertThatThrownBy(() -> orderService.createOrder(1L, 주문요청(2), 회원(), KEY))
+                .isInstanceOf(OrderStateException.class)
+                .hasMessage("order.idempotencyKeyReused");
+        assertThatThrownBy(() -> orderService.createOrder(1L, 주문요청(1), 게스트(), KEY))
+                .isInstanceOf(OrderStateException.class)
+                .hasMessage("order.idempotencyKeyReused");
+
+        assertThat(주문_수()).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT status FROM orders WHERE id = ?", String.class, first.id()))
+                .isEqualTo("CREATED");
+        assertThat(jdbc.queryForObject("SELECT cancel_reason FROM orders WHERE id = ?", String.class, first.id()))
+                .isNull();
+    }
+
+    @Test
+    @DisplayName("유효기간이 지났어도 WATCHING 또는 RESTORING 재고 보상이 활성인 주문은 만료시키지 않고 재응답한다")
+    void overdueCreatedOrder_WithActiveInventoryCompensation_IsNotExpiredAndReplays() {
+        String watchingKey = UUID.randomUUID().toString();
+        OrderResponse watching = orderService.createOrder(1L, 주문요청(1), 회원(), watchingKey);
+        jdbc.update("UPDATE orders SET expires_at = ? WHERE id = ?",
+                Timestamp.valueOf(LocalDateTime.now().minusMinutes(5)), watching.id());
+        assertThat(inventoryCompensationStore.beginPayment(watching.id())).isTrue();
+
+        OrderResponse replayedWatching = orderService.createOrder(1L, 주문요청(1), 회원(), watchingKey);
+        assertThat(replayedWatching.id()).isEqualTo(watching.id());
+        assertThat(replayedWatching.status()).isEqualTo("CREATED");
+        assertThat(jdbc.queryForObject("SELECT status FROM orders WHERE id = ?", String.class, watching.id()))
+                .isEqualTo("CREATED");
+
+        String restoringKey = UUID.randomUUID().toString();
+        OrderResponse restoring = orderService.createOrder(1L, 주문요청(1), 회원(), restoringKey);
+        jdbc.update("UPDATE orders SET expires_at = ? WHERE id = ?",
+                Timestamp.valueOf(LocalDateTime.now().minusMinutes(5)), restoring.id());
+        assertThat(inventoryCompensationStore.beginPayment(restoring.id())).isTrue();
+        assertThat(inventoryCompensationStore.claimPaymentForRestore(restoring.id())).hasSize(1);
+
+        OrderResponse replayedRestoring = orderService.createOrder(1L, 주문요청(1), 회원(), restoringKey);
+        assertThat(replayedRestoring.id()).isEqualTo(restoring.id());
+        assertThat(replayedRestoring.status()).isEqualTo("CREATED");
+        assertThat(jdbc.queryForObject("SELECT status FROM orders WHERE id = ?", String.class, restoring.id()))
+                .isEqualTo("CREATED");
+        assertThat(주문_수()).isEqualTo(2);
+    }
+
+    @Test
+    @DisplayName("만료 취소 이후 같은 키의 재주문 요청이 동시에 들어와도 새 주문은 정확히 한 건만 생성된다")
+    void concurrentSameKeyAfterExpiration_CreatesOneNewOrder() throws Exception {
+        OrderResponse expiredOrder = orderService.createOrder(1L, 주문요청(1), 회원(), KEY);
+        jdbc.update("UPDATE orders SET expires_at = ? WHERE id = ?",
+                Timestamp.valueOf(LocalDateTime.now().minusMinutes(5)), expiredOrder.id());
+        assertThat(expirationService.expireBatch(LocalDateTime.now(), Duration.ofMinutes(30), 100)).isEqualTo(1);
+
+        CountDownLatch bothPastLookup = new CountDownLatch(2);
+        given(productApiClient.resolveFeaturedOffersByVariant(anyList())).willAnswer(inv -> {
+            bothPastLookup.countDown();
+            bothPastLookup.await(10, TimeUnit.SECONDS);
+            return Map.of(SKU, 오퍼());
+        });
+
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            Future<OrderResponse> a = pool.submit(() -> orderService.createOrder(1L, 주문요청(1), 회원(), KEY));
+            Future<OrderResponse> b = pool.submit(() -> orderService.createOrder(1L, 주문요청(1), 회원(), KEY));
+
+            OrderResponse resA = a.get(30, TimeUnit.SECONDS);
+            OrderResponse resB = b.get(30, TimeUnit.SECONDS);
+            assertThat(resA.id()).isEqualTo(resB.id());
+            assertThat(resA.id()).isNotEqualTo(expiredOrder.id());
+            assertThat(resA.status()).isEqualTo("CREATED");
+        } finally {
+            pool.shutdownNow();
+        }
+        assertThat(주문_수()).isEqualTo(2);
     }
 }

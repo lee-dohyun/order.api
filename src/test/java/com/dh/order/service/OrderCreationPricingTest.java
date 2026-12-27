@@ -78,6 +78,7 @@ class OrderCreationPricingTest {
                 mock(InventoryCompensator.class),
                 authApiClient,
                 mock(com.dh.order.claim.OrderClaimRepository.class),
+                mock(OrderExpirationService.class),
                 30L);
     }
 
