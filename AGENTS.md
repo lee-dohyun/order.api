@@ -23,8 +23,13 @@ Gradle. Postgres(`ordersdb`)를 쓰고 Redis는 쓰지 않는다.
 ./gradlew test           # 테스트만 (JUnit 5 + Mockito)
 ./gradlew compileJava    # 컴파일만 (빠른 확인용)
 ./gradlew test --tests com.dh.order.service.OrderServiceTest
+./gradlew updateOpenApi  # docs/openapi.json 을 코드에서 다시 만든다
 ./gradlew bootRun        # 로컬 실행 (Postgres 필요)
 ```
+
+**API 를 바꾸면(경로·파라미터·요청/응답 DTO) `./gradlew updateOpenApi` 로 `docs/openapi.json` 을 다시 만들어 같은
+커밋에 넣는다.** 손으로 고치지 않는다. 어긋나면 `OpenApiSpecTest` 가 실패한다. `/internal/**` 는 싣지 않고 관리자 API 는
+싣는다(gateway#442). 스펙 생성기(springdoc)는 테스트 의존성이라 운영에는 `/v3/api-docs` 가 없다.
 
 푸시 전에 `./gradlew test`를 로컬에서 직접 돌려 성공을 확인한다. CI 에러에만 의존하지 말 것.
 `.claude/hooks/pre-push-verify.sh`가 `git push` 직전에 이 검사를 강제한다(정당한 사유가 있으면
