@@ -82,6 +82,7 @@ public class OrderService {
     private final InventoryCompensator inventoryCompensator;
     private final AuthApiClient authApiClient;
     private final com.dh.order.claim.OrderClaimRepository claimRepository;
+    private final OrderExpirationService orderExpirationService;
     private final Duration unpaidExpiration;
 
     public OrderService(
@@ -98,6 +99,7 @@ public class OrderService {
             InventoryCompensator inventoryCompensator,
             AuthApiClient authApiClient,
             com.dh.order.claim.OrderClaimRepository claimRepository,
+            OrderExpirationService orderExpirationService,
             @Value("${app.order.unpaid-expiration-minutes:30}") long unpaidExpirationMinutes) {
         this.orderRepository = orderRepository;
         this.orderItemRepository = orderItemRepository;
@@ -112,6 +114,7 @@ public class OrderService {
         this.inventoryCompensator = inventoryCompensator;
         this.authApiClient = authApiClient;
         this.claimRepository = claimRepository;
+        this.orderExpirationService = orderExpirationService;
         this.unpaidExpiration = Duration.ofMinutes(unpaidExpirationMinutes);
     }
 
@@ -647,24 +650,45 @@ public class OrderService {
     }
 
     /**
-     * 멱등 키로 이미 만들어진 주문이 있으면 처음 응답과 같은 내용을 돌려준다.
+     * 멱등 키로 이미 만들어진 유효한(만료 취소되지 않은) 주문이 있으면 처음 응답과 같은 내용을 돌려준다.
+     *
+     * <p>만료 워커가 아직 돌지 않은 경계 구간에서 유효기간이 지난 {@code CREATED} 주문을 만나면,
+     * 먼저 요청자와 본문 해시 일치를 확인한 뒤(타인이 남의 주문을 만료시키는 것을 방지)
+     * {@link OrderExpirationService#expireIfOverdue} 로 만료 취소하고 빈 결과를 돌려 새 주문을
+     * 생성할 수 있게 한다. 재고 보상({@code WATCHING}/{@code RESTORING})이 활성 상태여서 만료할 수
+     * 없거나 동시 결제로 상태가 바뀐 경우에는 최신 주문을 그대로 돌려준다.
      *
      * <p>게스트 토큰도 다시 싣는다 — 첫 응답을 못 받은 게스트(게이트웨이 타임아웃)는 이 토큰 없이는 결제도
      * 조회도 못 한다. 키는 클라이언트가 만든 UUID 라 토큰과 같은 수준의 비밀이고, 아래 두 검사를 통과한
      * 요청에만 내려간다.
      *
+     * @author leedohyun
+     * @since 2026-12-27
+     * @see <a href="https://github.com/lee-dohyun/order.api/issues/93">order.api#93</a>
      * @throws OrderStateException 같은 키인데 요청자나 주문 내용이 다르면. 예전 주문을 새 주문인 것처럼
      *                             돌려주면 고객이 장바구니와 다른 주문을 결제하게 되고, 요청자가 다른데
      *                             돌려주면 남의 주문이 새어 나간다.
      */
     private Optional<OrderResponse> replay(String idempotencyKey, String requestHash, Requester requester) {
-        return orderRepository.findByIdempotencyKeyWithItems(idempotencyKey).map(existing -> {
-            boolean sameRequester = Objects.equals(existing.getCustomerId(), requester.userId());
-            if (!sameRequester || !Objects.equals(existing.getIdempotencyRequestHash(), requestHash)) {
-                throw new OrderStateException("order.idempotencyKeyReused");
+        Optional<Order> found = orderRepository.findByIdempotencyKeyWithItems(idempotencyKey);
+        if (found.isEmpty()) {
+            return Optional.empty();
+        }
+        Order existing = found.get();
+        boolean sameRequester = Objects.equals(existing.getCustomerId(), requester.userId());
+        if (!sameRequester || !Objects.equals(existing.getIdempotencyRequestHash(), requestHash)) {
+            throw new OrderStateException("order.idempotencyKeyReused");
+        }
+        LocalDateTime now = LocalDateTime.now();
+        if (existing.getStatus() == OrderStatus.CREATED && existing.isExpired(now, unpaidExpiration)) {
+            if (orderExpirationService.expireIfOverdue(existing.getId(), now, unpaidExpiration)) {
+                return Optional.empty();
             }
-            return toResponse(existing, existing.getGuestToken());
-        });
+            // 동시 만료로 사라졌으면 empty(새 주문 생성), 결제 완료·보상 진행 중이면 최신 상태를 재응답한다.
+            return orderRepository.findByIdempotencyKeyWithItems(idempotencyKey)
+                    .map(latest -> toResponse(latest, latest.getGuestToken()));
+        }
+        return Optional.of(toResponse(existing, existing.getGuestToken()));
     }
 
     /**

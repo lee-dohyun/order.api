@@ -77,4 +77,43 @@ public class OrderExpirationService {
         }
         return expiredIds.size();
     }
+
+    /**
+     * 만료 워커가 아직 돌기 전에 같은 멱등 키로 재주문이 들어온 경우, 해당 미결제 주문이
+     * 유효기간을 지났다면 단일 조건부 UPDATE 로 {@code CANCELLED / PAYMENT_EXPIRED} 로 닫는다(order.api#93).
+     *
+     * <p>{@link #expireBatch} 와 동일하게 {@code inventory_compensations} 에
+     * {@code WATCHING}·{@code RESTORING} 행이 있는 주문은 건드리지 않으며,
+     * 만료 알림은 DB 커밋 이후 트랜잭션 밖에서 전송한다.
+     *
+     * @param orderId 닫을 대상 주문 ID
+     * @param now 현재 시각(파드 기준 UTC LocalDateTime)
+     * @param ttl {@code expires_at} 이 비어 있는 레거시 행에 적용할 기본 유효기간
+     * @return 실제로 만료 취소 처리됐으면 {@code true}, 이미 처리됐거나 보상 진행 중·미만료면 {@code false}
+     * @author leedohyun
+     * @since 2026-12-27
+     * @see <a href="https://github.com/lee-dohyun/order.api/issues/93">order.api#93</a>
+     */
+    public boolean expireIfOverdue(Long orderId, LocalDateTime now, Duration ttl) {
+        Boolean expired = transactionTemplate.execute(status -> {
+            int updated = jdbc.update("""
+                    UPDATE orders o
+                    SET status = 'CANCELLED', cancel_reason = 'PAYMENT_EXPIRED'
+                    WHERE o.id = ?
+                      AND o.status = 'CREATED'
+                      AND COALESCE(o.expires_at, o.created_at + (? * interval '1 second')) <= ?
+                      AND NOT EXISTS (
+                        SELECT 1 FROM inventory_compensations ic
+                        WHERE ic.order_id = o.id AND ic.status IN ('WATCHING', 'RESTORING')
+                      )
+                    """, orderId, (double) ttl.toSeconds(), Timestamp.valueOf(now));
+            return updated > 0;
+        });
+        if (!Boolean.TRUE.equals(expired)) {
+            return false;
+        }
+        // 트랜잭션 커밋 이후 원격 알림 호출을 수행해 커넥션 홀드와 롤백 불일치를 막는다(order.api#94).
+        notificationService.notifyOrderExpired(orderId);
+        return true;
+    }
 }
