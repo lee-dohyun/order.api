@@ -1,6 +1,7 @@
 package com.dh.order.config;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -80,5 +81,44 @@ class JwksKeyResolverTest {
 
         assertThat(r.resolve(null)).isNull();
         assertThat(fetches.get()).isEqualTo(0);
+    }
+
+    @Test
+    void failedFetchRetriesAfterOneSecondAndReturnsKey() throws Exception {
+        JWKSet set = new JWKSet(key("a"));
+        JwksKeyResolver r = new JwksKeyResolver(() -> {
+            if (fetches.incrementAndGet() == 1) {
+                throw new IllegalStateException("JWKS fetch failed");
+            }
+            return set;
+        }, Duration.ofSeconds(30), now::get);
+
+        assertThatThrownBy(() -> r.resolve("a")).isInstanceOf(IllegalStateException.class);
+        assertThat(fetches.get()).isEqualTo(1);
+
+        now.set(now.get().plusMillis(500));
+        assertThat(r.resolve("a")).isNull();
+        assertThat(fetches.get()).isEqualTo(1);
+
+        now.set(now.get().plusMillis(500));
+        assertThat(r.resolve("a")).isNotNull();
+        assertThat(fetches.get()).isEqualTo(2);
+    }
+
+    @Test
+    void failedFetchDoesNotRefetchWithinFailureBackoff() throws Exception {
+        JwksKeyResolver r = new JwksKeyResolver(() -> {
+            fetches.incrementAndGet();
+            throw new IllegalStateException("JWKS fetch failed");
+        }, Duration.ofSeconds(30), now::get);
+
+        assertThatThrownBy(() -> r.resolve("a")).isInstanceOf(IllegalStateException.class);
+        assertThat(fetches.get()).isEqualTo(1);
+
+        now.set(now.get().plusMillis(500));
+        for (int i = 0; i < 10; i++) {
+            assertThat(r.resolve("a")).isNull();
+        }
+        assertThat(fetches.get()).isEqualTo(1);
     }
 }
